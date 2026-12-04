@@ -3918,6 +3918,15 @@ function meshApsHtml(aps) {
   }).join('');
 }
 
+function meshCfgToggleHtml() {
+  // Mesh 总开关：写入会重提交 Wi-Fi 配置，故带风险提示 + 二次确认
+  return `<div class="dwrow" style="align-items:center">
+    <div style="min-width:0;flex:1 1 auto"><div class="dwv">Mesh 总开关</div>
+      <div class="s" style="font-size:10.5px;color:var(--muted)">开启/关闭 Mesh（写入会重提交 Wi-Fi 配置，请谨慎）</div></div>
+    <label class="sw"><input type="checkbox" id="meshOn" ${MESH.enabled ? 'checked' : ''}><i></i></label>
+  </div>`;
+}
+
 function renderMesh() {
   const body = $('#meshBody'), tag = $('#meshState'), note = $('#meshNote');
   if (!body || !MESH) return;
@@ -3949,10 +3958,78 @@ function renderMesh() {
   } else {
     html = `<div class="s" style="color:var(--muted)">未启用 Mesh 组网。</div>`;
   }
+
+  // 配置区（可折叠）：总开关 + 节点重命名/移除
+  html += `<div style="margin-top:10px;border-top:1px solid var(--line);padding-top:9px">`
+    + `<button class="chip" id="meshCfgBtn">⚙ 配置 Mesh</button>`
+    + `<div id="meshCfg" class="hidden" style="margin-top:9px">`
+    + meshCfgToggleHtml()
+    + `<div class="s" style="font-size:10px;color:var(--faint);margin:9px 0 4px">节点管理（重命名 / 移除副路由）</div>`
+    + meshNodeCfgHtml()
+    + `<div class="s" style="font-size:10px;color:var(--faint);margin-top:8px">添加副路由需固件配网向导 / WPS，请在原厂管理页或智慧生活 App 完成。</div>`
+    + `</div></div>`;
+
   body.innerHTML = html;
   if (note) {
     note.classList.remove('hidden');
     note.textContent = MESH.note || '';
+  }
+
+  // 绑定配置事件
+  const cfgBtn = $('#meshCfgBtn'), cfg = $('#meshCfg');
+  if (cfgBtn && cfg) cfgBtn.onclick = () => cfg.classList.toggle('hidden');
+  const sw = $('#meshOn');
+  if (sw) sw.onchange = () => {
+    const want = sw.checked;
+    sw.checked = !want; // 先还原，等确认
+    if (confirm(want ? '确定开启 Mesh？\n\n这会重新提交路由器的 Wi-Fi 配置，写入失败可能影响无线网络。建议先了解当前 Wi-Fi 名称/密码。'
+                     : '确定关闭 Mesh？\n\n这会重新提交路由器的 Wi-Fi 配置，副路由将退出组网。')) {
+      meshSet({ action: 'toggle', enable: want });
+    }
+  };
+  (MESH.aps || []).forEach((ap, i) => {
+    const rb = $('#meshRename' + i), db = $('#meshRemove' + i);
+    if (rb) rb.onclick = () => {
+      const name = prompt('给节点重命名：', ap.name || '');
+      if (name && name.trim()) meshSet({ action: 'rename', mac: ap.mac || '', name: name.trim() });
+    };
+    if (db) db.onclick = () => {
+      if (confirm('确定移除节点「' + (ap.name || ap.mac || '未命名') + '」？\n\n此操作为实验性接口，作用偏登录设备管理，可能不会真正退网。')) {
+        meshSet({ action: 'remove', mac: ap.mac || '' });
+      }
+    };
+  });
+}
+
+function meshNodeCfgHtml() {
+  const aps = MESH.aps || [];
+  if (!aps.length) return `<div class="s" style="font-size:10.5px;color:var(--muted)">当前没有可管理的节点。</div>`;
+  return aps.map((ap, i) => {
+    const nm = ap.name || ap.mac || ('节点 ' + (i + 1));
+    return `<div class="dwrow" style="align-items:center">
+      <div style="min-width:0;flex:1 1 auto"><div class="dwv" style="font-size:12px">${esc(nm)}</div>
+        <div class="s" style="font-size:10px;color:var(--muted);word-break:break-all">${esc(ap.mac || '')}</div></div>
+      <button class="chip" id="meshRename${i}" style="padding:5px 9px;font-size:11px">重命名</button>
+      <button class="chip" id="meshRemove${i}" style="padding:5px 9px;font-size:11px;margin-left:5px">移除</button>
+    </div>`;
+  }).join('');
+}
+
+async function meshSet(payload) {
+  try {
+    const { data } = await api('/api/mesh', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (data && data.ok === false) throw new Error(data.error || '写入失败');
+    MESH = data || MESH;
+    renderMesh();
+    toast('已提交，正在回读状态');
+    loadMesh(true);
+  } catch (e) {
+    toast('操作失败：' + ((e && e.message) || e));
+    if (e && e.needLogin) { /* 会话失效，走统一重登流程 */ }
+    loadMesh(true);
   }
 }
 

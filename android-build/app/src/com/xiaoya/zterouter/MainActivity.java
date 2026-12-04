@@ -437,6 +437,7 @@ public class MainActivity extends Activity {
             if ("model".equals(method)) return client.modelJson();
             if ("compat".equals(method)) return client.compatJson();
             if ("mesh".equals(method)) return client.meshJson();
+            if ("meshSet".equals(method)) return client.meshSetJson(arg);
             if ("secFw".equals(method)) return client.secFwJson();
             if ("secFwSet".equals(method)) return client.secFwSetJson(arg);
             if ("compatRedetect".equals(method)) return client.compatRedetect();

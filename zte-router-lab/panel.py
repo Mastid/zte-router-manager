@@ -608,6 +608,78 @@ def api_mesh():
     }
 
 
+def api_mesh_set(body=None):
+    """Mesh 配置写入。body: {action: toggle|rename|remove, ...}
+
+    - toggle  : 开/关 Mesh。优先单字段写 vue_userif_data（IF_ACTION=Apply, MeshEnable），
+                失败再退回固件配网向导表单 wiazrdAuthor_data（整表回填，只改 meshEnable）。
+    - rename  : 改节点别名 → vue_topo_data&Action=SET_ALIAS
+    - remove  : 移除副路由 → IF_ACTION=APDelet, Proof=<MAC>（实验性，作用偏登录设备管理）
+    """
+    body = body or {}
+    act = (body.get("action") or "").strip()
+
+    if act == "toggle":
+        want = "1" if body.get("enable") else "0"
+        # 路径1：vue_userif_data 单字段 Apply（固件 getUserIfLua 支持单字段写入）
+        try:
+            form = {"IF_ACTION": "Apply", "MeshEnable": want}
+            ax("/?_type=hiddenData&_tag=vue_userif_data", form, timeout=12)
+            return api_mesh()
+        except RuntimeError:
+            raise
+        except Exception as e1:
+            _slog("Mesh 单字段开关失败，尝试向导表单：%s" % e1)
+
+        # 路径2：配网向导 ApplyALL 整表回填（只改 meshEnable，其余原样）
+        cfg = vget("wifi") or vget("ssidconfig")
+        inst0 = {}
+        if isinstance(cfg, dict):
+            for lst in cfg.values():
+                if isinstance(lst, list) and lst and isinstance(lst[0], dict):
+                    inst0 = lst[0]
+                    break
+        wizard = "/?_type=vueData&_tag=wiazrdAuthor_data"
+        form = {
+            "IF_ACTION": "Apply",
+            "Wizard_Apply": "ApplyALL",
+            "_InstID0": "IGD.AU1",
+            "ACTION_MESHTYPE": "ApplyToMesh",
+            "meshEnable": want,
+            "Username": (body.get("user") or ""),
+            "Right": "1",
+            "IsAutoShowWizard": "0",
+        }
+        # 回填当前 Wi-Fi 配置，避免打坏宽带/Wi-Fi；密码字段已在固件内加密，原样带回
+        for k in ("ESSID1", "ESSID5", "PowerEnhance_0", "TxPower_0",
+                  "PowerEnhance_1", "TxPower_1", "BeaconType1", "BeaconType5",
+                  "WPAAuthMode1", "WPAAuthMode5", "WPAEncryptType1", "WPAEncryptType5",
+                  "DualBandSync", "Enable1", "Enable5"):
+            if k in inst0 and inst0[k] not in ("", None):
+                form[k] = inst0[k]
+        ax(wizard, form, timeout=20)
+        return api_mesh()
+
+    if act == "rename":
+        mac = (body.get("mac") or "").strip()
+        name = (body.get("name") or "").strip()
+        if not mac or not name:
+            raise ValueError("重命名需要 mac 和 name")
+        form = {"IF_ACTION": "Apply", "Alias": name, "Proof": mac}
+        ax("/?_type=vueData&_tag=vue_topo_data&Action=SET_ALIAS", form, timeout=12)
+        return api_mesh()
+
+    if act == "remove":
+        mac = (body.get("mac") or "").strip()
+        if not mac:
+            raise ValueError("移除节点需要 mac")
+        form = {"IF_ACTION": "APDelet", "Proof": mac}
+        ax("/?_type=vueData&_tag=vue_auto_login", form, timeout=12)
+        return api_mesh()
+
+    raise ValueError("未知的 Mesh 操作：%s" % (act or "空"))
+
+
 # ---------------------------------------------------------------- 安全防护（防火墙 / 防攻击 / 安全日志）
 
 # 固件 UI 级别值 ↔ 接口值（chunk4 逆向：3=高 6=中 9=低，线上值 High/Middle/Low）
@@ -1155,7 +1227,7 @@ def band_of(inst):
 
 
 # ---------- 设备信息（面板自身运行环境，手机端由原生层提供） ----------
-APP_VER = "2.14.0"
+APP_VER = "2.15.0"
 START_TS = time.time()
 
 
@@ -3610,6 +3682,12 @@ class H(BaseHTTPRequestHandler):
             return
         if p == "/api/compat":
             self._guard(lambda: api_compat_redetect())
+            return
+        if p == "/api/mesh":
+            try:
+                self._guard(lambda: api_mesh_set(data))
+            except RuntimeError as e:
+                self._json({"ok": False, "error": str(e)})
             return
         if p == "/api/secfw":
             try:

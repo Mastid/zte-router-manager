@@ -4356,6 +4356,99 @@ public class ZteClient {
         }
     }
 
+    /** Mesh 配置写入：action=toggle|rename|remove */
+    public synchronized String meshSetJson(String arg) {
+        try {
+            if (!logged) return "{\"ok\":false,\"error\":\"未登录\"}";
+            String act = argStr(arg, "action");
+            if (act.length() == 0)
+                return "{\"ok\":false,\"error\":\"缺少 action（toggle/rename/remove）\"}";
+
+            if ("toggle".equals(act)) {
+                String want = argBool(arg, "enable", false) ? "1" : "0";
+                // 路径1：vue_userif_data 单字段 Apply（固件 getUserIfLua 支持单字段写入）
+                try {
+                    LinkedHashMap<String, String> form = new LinkedHashMap<String, String>();
+                    form.put("IF_ACTION", "Apply");
+                    form.put("MeshEnable", want);
+                    ax("/?_type=hiddenData&_tag=vue_userif_data", form, 12);
+                    return meshJsonInner();
+                } catch (NotLogged nl) {
+                    throw nl;
+                } catch (Exception e1) {
+                    trace("Mesh 单字段开关失败，尝试向导表单 " + msg(e1));
+                }
+                // 路径2：配网向导 ApplyALL 整表回填（只改 meshEnable，其余原样）
+                Map<String, String> wifi = new LinkedHashMap<String, String>();
+                Map<String, List<Map<String, String>>> wg = groups(readBody(resPath("wifi", "vue_ssidconfig_data")));
+                for (List<Map<String, String>> wl : wg.values()) {
+                    if (wl != null && !wl.isEmpty()) { wifi = wl.get(0); break; }
+                }
+                LinkedHashMap<String, String> form = new LinkedHashMap<String, String>();
+                form.put("IF_ACTION", "Apply");
+                form.put("Wizard_Apply", "ApplyALL");
+                form.put("_InstID0", "IGD.AU1");
+                form.put("ACTION_MESHTYPE", "ApplyToMesh");
+                form.put("meshEnable", want);
+                form.put("Right", "1");
+                form.put("IsAutoShowWizard", "0");
+                if (wifi != null) {
+                    String[] keys = {"ESSID1", "ESSID5", "PowerEnhance_0", "TxPower_0",
+                            "PowerEnhance_1", "TxPower_1", "BeaconType1", "BeaconType5",
+                            "WPAAuthMode1", "WPAAuthMode5", "WPAEncryptType1", "WPAEncryptType5",
+                            "DualBandSync", "Enable1", "Enable5"};
+                    for (String k : keys) {
+                        String v = nz(wifi.get(k)).trim();
+                        if (v.length() > 0) form.put(k, v);
+                    }
+                }
+                ax("/?_type=vueData&_tag=wiazrdAuthor_data", form, 20);
+                return meshJsonInner();
+            }
+
+            if ("rename".equals(act)) {
+                String mac = argStr(arg, "mac").trim();
+                String name = argStr(arg, "name").trim();
+                if (mac.length() == 0 || name.length() == 0)
+                    return "{\"ok\":false,\"error\":\"重命名需要 mac 和 name\"}";
+                LinkedHashMap<String, String> form = new LinkedHashMap<String, String>();
+                form.put("IF_ACTION", "Apply");
+                form.put("Alias", name);
+                form.put("Proof", mac);
+                ax("/?_type=vueData&_tag=vue_topo_data&Action=SET_ALIAS", form, 12);
+                return meshJsonInner();
+            }
+
+            if ("remove".equals(act)) {
+                String mac = argStr(arg, "mac").trim();
+                if (mac.length() == 0)
+                    return "{\"ok\":false,\"error\":\"移除节点需要 mac\"}";
+                LinkedHashMap<String, String> form = new LinkedHashMap<String, String>();
+                form.put("IF_ACTION", "APDelet");
+                form.put("Proof", mac);
+                ax("/?_type=vueData&_tag=vue_auto_login", form, 12);
+                return meshJsonInner();
+            }
+
+            return "{\"ok\":false,\"error\":\"未知的 Mesh 操作：" + act + "\"}";
+        } catch (NotLogged nl) {
+            return "{\"ok\":false,\"error\":\"会话失效，请重新登录\",\"needLogin\":true}";
+        } catch (Exception e) {
+            return "{\"ok\":false,\"error\":" + jstr(msg(e)) + "}";
+        }
+    }
+
+    /** 读取资源响应体（用于回填，失败返回空串） */
+    private String readBody(String path) {
+        try {
+            Resp r = req(path + (path.contains("?") ? "&" : "?") + "_=" + System.currentTimeMillis(),
+                    null, 10);
+            return (r.status == 200 && r.body != null) ? r.body : "";
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
     /**
      * 机型自动识别：登录后读 DevName（产品名）+ WEBTitle / SoftwareVer（硬件型号、软件版本）。
      * 登录前固件不提供机型，此时返回上次识别到的结果（网页层缓存在 localStorage）。
