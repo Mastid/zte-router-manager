@@ -3906,10 +3906,14 @@ function meshApsHtml(aps) {
     if (ap.rssi) bits.push('RSSI ' + esc(ap.rssi) + ' dBm');
     const extra = ap.raw ? Object.keys(ap.raw)
       .filter((k) => !/^(Alias|APAlias|DeviceName|MeshDevName|APName|Name|deviceName|apName|devName|hostname|HostName|SSID|MACAddress|APMac|MeshDevMAC|MAC|Proof|mac|macAddr|MacAddr|macaddr|DeviceMAC|IPAddress|APIP|MeshDevIP|IP|ip|ipAddr|IpAddr|IPAddr|AccessType|ConnectFreBand|FreBand|LinkFreBand|Band|band|backhaulBand|BackhaulBand|workBand|LinkRate|ConnectRate|Rate|Linkrate|rate|linkRate|speed|Speed|RSSI|APRSSI|RSSIValue|rssi|signal|Signal|SignalStrength|TopologyType|ApType|Role|DevType|role|nodeType|NodeType|_InstID)$/.test(k))
-      .slice(0, 6).map((k) => k + '=' + esc(ap.raw[k])) : [];
-    return `<div class="dwrow"><div><div class="dwv">${esc(name)}</div>
-      <div class="s" style="font-size:10.5px;color:var(--muted)">${bits.join(' · ') || '—'}`
-      + (extra.length ? `<br><span style="opacity:.75">${extra.join('&nbsp;&nbsp;')}</span>` : '')
+      .slice(0, 6).map((k) => {
+        const v = String(ap.raw[k] == null ? '' : ap.raw[k]);
+        return esc(k) + '=' + esc(v.length > 28 ? v.slice(0, 28) + '…' : v);
+      }) : [];
+    // 关键：dwrow 是 flex，子项必须 min-width:0 才能收缩；长字段串用普通空格 + break-all 允许换行，避免横向溢出屏幕
+    return `<div class="dwrow" style="align-items:flex-start"><div style="min-width:0;flex:1 1 auto;overflow:hidden"><div class="dwv">${esc(name)}</div>
+      <div class="s" style="font-size:10.5px;color:var(--muted);white-space:normal;word-break:break-all;overflow-wrap:anywhere">${bits.join(' · ') || '—'}`
+      + (extra.length ? `<br><span style="opacity:.75;white-space:normal;word-break:break-all;overflow-wrap:anywhere">${extra.join(' ')}</span>` : '')
       + `</div></div></div>`;
   }).join('');
 }
