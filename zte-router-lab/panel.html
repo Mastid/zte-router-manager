@@ -3905,7 +3905,7 @@ function meshApsHtml(aps) {
     if (ap.rate) bits.push(esc(ap.rate));
     if (ap.rssi) bits.push('RSSI ' + esc(ap.rssi) + ' dBm');
     const extra = ap.raw ? Object.keys(ap.raw)
-      .filter((k) => !/^(Alias|APAlias|DeviceName|MeshDevName|APName|Name|MACAddress|APMac|MeshDevMAC|MAC|Proof|IPAddress|APIP|MeshDevIP|IP|AccessType|ConnectFreBand|FreBand|LinkFreBand|Band|LinkRate|ConnectRate|Rate|Linkrate|RSSI|APRSSI|RSSIValue|TopologyType|ApType|Role|DevType|_InstID)$/.test(k))
+      .filter((k) => !/^(Alias|APAlias|DeviceName|MeshDevName|APName|Name|deviceName|apName|devName|hostname|HostName|SSID|MACAddress|APMac|MeshDevMAC|MAC|Proof|mac|macAddr|MacAddr|macaddr|DeviceMAC|IPAddress|APIP|MeshDevIP|IP|ip|ipAddr|IpAddr|IPAddr|AccessType|ConnectFreBand|FreBand|LinkFreBand|Band|band|backhaulBand|BackhaulBand|workBand|LinkRate|ConnectRate|Rate|Linkrate|rate|linkRate|speed|Speed|RSSI|APRSSI|RSSIValue|rssi|signal|Signal|SignalStrength|TopologyType|ApType|Role|DevType|role|nodeType|NodeType|_InstID)$/.test(k))
       .slice(0, 6).map((k) => k + '=' + esc(ap.raw[k])) : [];
     return `<div class="dwrow"><div><div class="dwv">${esc(name)}</div>
       <div class="s" style="font-size:10.5px;color:var(--muted)">${bits.join(' · ') || '—'}`
@@ -4087,7 +4087,12 @@ async function fwSet(payload) {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
-    FW = data || FW;
+    if (!data || data.ok === false) {
+      sfErr('保存失败：' + ((data && data.error) || '未知错误'));
+      loadFw(true);                  // 失败回读真实状态，不让界面停在假状态上
+      return;
+    }
+    FW = data;
     renderFw();
     toast('已保存');
   } catch (e) {

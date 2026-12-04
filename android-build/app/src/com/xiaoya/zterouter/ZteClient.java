@@ -4058,6 +4058,123 @@ public class ZteClient {
         return "";
     }
 
+    private static final String[] MESH_AP_HINT = {
+            "Alias", "APAlias", "DeviceName", "MeshDevName", "APName", "Name",
+            "MACAddress", "APMac", "MeshDevMAC", "MAC", "Proof",
+            "backhaulBand", "BackhaulBand", "LinkRate", "RSSI"
+    };
+
+    /** 递归扫 JSON：含 AP 特征字段的对象就当一个 Mesh 节点，映射到前端展示格式 */
+    @SuppressWarnings("unchecked")
+    private static void meshJsonCollect(Object node, List<String> out, int depth) {
+        if (depth > 8 || out.size() > 64) return;
+        if (node instanceof Map) {
+            Map<String, Object> m = (Map<String, Object>) node;
+            boolean hit = false;
+            for (String h : MESH_AP_HINT) if (m.containsKey(h)) { hit = true; break; }
+            if (hit) {
+                LinkedHashMap<String, String> inst = new LinkedHashMap<String, String>();
+                for (Map.Entry<String, Object> en : m.entrySet()) {
+                    Object v = en.getValue();
+                    if (v == null || v instanceof Map || v instanceof List) continue;
+                    inst.put(en.getKey(), str(v));
+                }
+                out.add(meshApJson(inst));
+            }
+            for (Object v : m.values()) meshJsonCollect(v, out, depth + 1);
+        } else if (node instanceof List) {
+            for (Object v : (List<Object>) node) meshJsonCollect(v, out, depth + 1);
+        }
+    }
+
+    /** 单个 AP 实例（Map<String,String>）→ 前端展示 JSON，字段别名自适应，raw 兜底 */
+    private static String meshApJson(Map<String, String> inst) {
+        String name = apPick(inst, "Alias", "APAlias", "DeviceName", "MeshDevName",
+                "APName", "Name", "deviceName", "apName", "devName", "hostname", "HostName", "SSID");
+        String mac = apPick(inst, "MACAddress", "APMac", "MeshDevMAC", "MAC", "Proof",
+                "mac", "macAddr", "MacAddr", "macaddr", "DeviceMAC");
+        String ip = apPick(inst, "IPAddress", "APIP", "MeshDevIP", "IP",
+                "ip", "ipAddr", "IpAddr", "IPAddr");
+        String band = apPick(inst, "AccessType", "ConnectFreBand", "FreBand", "LinkFreBand",
+                "Band", "band", "backhaulBand", "BackhaulBand", "workBand");
+        String rate = apPick(inst, "LinkRate", "ConnectRate", "Rate", "Linkrate",
+                "rate", "linkRate", "speed", "Speed");
+        String rssi = apPick(inst, "RSSI", "APRSSI", "RSSIValue", "rssi", "signal", "Signal", "SignalStrength");
+        String role = apPick(inst, "TopologyType", "ApType", "Role", "DevType",
+                "role", "nodeType", "NodeType");
+        StringBuilder raw = new StringBuilder("{");
+        boolean first = true;
+        for (Map.Entry<String, String> en : inst.entrySet()) {
+            if (en.getValue() == null || en.getValue().isEmpty()) continue;
+            if (!first) raw.append(",");
+            first = false;
+            raw.append(jstr(en.getKey())).append(":").append(jstr(en.getValue()));
+        }
+        raw.append("}");
+        StringBuilder sb = new StringBuilder("{");
+        sb.append("\"name\":").append(jstr(name))
+          .append(",\"mac\":").append(jstr(mac))
+          .append(",\"ip\":").append(jstr(ip))
+          .append(",\"band\":").append(jstr(band))
+          .append(",\"rate\":").append(jstr(rate))
+          .append(",\"rssi\":").append(jstr(rssi))
+          .append(",\"role\":").append(jstr(role))
+          .append(",\"raw\":").append(raw)
+          .append("}");
+        return sb.toString();
+    }
+
+    /** 数一个 JSON 数组里的元素个数（失败返回 0） */
+    private static int countJsonItems(String json) {
+        try {
+            Object o = MiniJson.parse(json);
+            return (o instanceof List) ? ((List<Object>) o).size() : 0;
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    /** GetALLAP 的 JSON 返回：{"apData":{"MGET_INST_NUM":n,...}} → [mget, AP节点JSON数组] */
+    @SuppressWarnings("unchecked")
+    private static String[] meshParseTopoJson(String body) {
+        int mget = -1;
+        String apsJson = "[]";
+        try {
+            Object parsed = MiniJson.parse(body);
+            if (!(parsed instanceof Map)) return new String[]{"-1", "[]"};
+            Map<String, Object> root = (Map<String, Object>) parsed;
+            Object apd = root.get("apData");
+            Map<String, Object> apdata = (apd instanceof Map) ? (Map<String, Object>) apd : root;
+            Object mn = apdata.get("MGET_INST_NUM");
+            if (mn == null) mn = root.get("MGET_INST_NUM");
+            if (mn != null) mget = (int) num(mn);
+            List<String> found = new ArrayList<String>();
+            meshJsonCollect(apdata, found, 0);
+            meshJsonCollect(root, found, 0);
+            // 去重（mac|name|ip → JSON 串），保留首次
+            LinkedHashMap<String, String> uniq = new LinkedHashMap<String, String>();
+            for (String aj : found) {
+                Map<String, Object> am = asMap(MiniJson.parse(aj));
+                String key = nz(str(am.get("mac"))) + "|"
+                        + nz(str(am.get("name"))) + "|"
+                        + nz(str(am.get("ip")));
+                if (key.equals("||")) continue;
+                if (!uniq.containsKey(key)) uniq.put(key, aj);
+            }
+            StringBuilder sb = new StringBuilder("[");
+            boolean first = true;
+            for (String aj : uniq.values()) {
+                if (!first) sb.append(",");
+                first = false;
+                sb.append(aj);
+            }
+            sb.append("]");
+            apsJson = sb.toString();
+            if (mget <= 0) mget = uniq.size() > 0 ? uniq.size() : -1;
+        } catch (Exception ignore) { }
+        return new String[]{String.valueOf(mget), apsJson};
+    }
+
     /** 中兴原厂 Mesh：状态 + 拓扑（只读）。组网/退网要配合固件配网向导，不在此实现。 */
     public synchronized String meshJson() {
         try {
@@ -4127,9 +4244,9 @@ public class ZteClient {
                 } catch (Exception ignore) { }
             }
 
-            // 3) 拓扑列表：GetALLAP（XML，MGET_INST_NUM 是顶层标量）
+            // 3) 拓扑列表：GetALLAP（新固件返回 JSON apData.MGET_INST_NUM，老固件返回 XML）
             int mget = -1;
-            StringBuilder aps = new StringBuilder("[");
+            String apsJson = "[]";
             int apN = 0;
             boolean hasTopo = false;
             try {
@@ -4147,36 +4264,35 @@ public class ZteClient {
                         throw new NotLogged();
                     }
                 }
-                if (tr.status == 200 && tr.body != null && tr.body.contains("OBJ_")) {
-                    hasTopo = true;
-                    java.util.regex.Matcher mm = java.util.regex.Pattern
-                            .compile("<MGET_INST_NUM>(\\d+)</MGET_INST_NUM>")
-                            .matcher(tr.body);
-                    if (mm.find()) mget = Integer.parseInt(mm.group(1));
-                    Map<String, List<Map<String, String>>> g = groups(tr.body);
-                    for (Map.Entry<String, List<Map<String, String>>> en : g.entrySet()) {
-                        String k = en.getKey();
-                        if (k.startsWith("OBJ_AJAX") || k.endsWith("_GET_ID")) continue;
-                        for (Map<String, String> inst : en.getValue()) {
-                            String name = apPick(inst, "Alias", "APAlias", "DeviceName",
-                                    "MeshDevName", "APName", "Name");
-                            String mac = apPick(inst, "MACAddress", "APMac", "MeshDevMAC", "MAC", "Proof");
-                            String ip = apPick(inst, "IPAddress", "APIP", "MeshDevIP", "IP");
-                            String band = apPick(inst, "AccessType", "ConnectFreBand", "FreBand",
-                                    "LinkFreBand", "Band");
-                            String rate = apPick(inst, "LinkRate", "ConnectRate", "Rate", "Linkrate");
-                            String rssi = apPick(inst, "RSSI", "APRSSI", "RSSIValue");
-                            String roleF = apPick(inst, "TopologyType", "ApType", "Role", "DevType");
-                            if (apN > 0) aps.append(",");
-                            aps.append("{\"name\":").append(jstr(name))
-                              .append(",\"mac\":").append(jstr(mac))
-                              .append(",\"ip\":").append(jstr(ip))
-                              .append(",\"band\":").append(jstr(band))
-                              .append(",\"rate\":").append(jstr(rate))
-                              .append(",\"rssi\":").append(jstr(rssi))
-                              .append(",\"role\":").append(jstr(roleF)).append("}");
-                            apN++;
+                if (tr.status == 200 && tr.body != null) {
+                    String tb = tr.body.trim();
+                    if (tb.startsWith("{")) {
+                        // 新固件 JSON：{"apData":{"MGET_INST_NUM":n,...}}
+                        String[] r = meshParseTopoJson(tb);
+                        mget = Integer.parseInt(r[0]);
+                        apsJson = r[1];
+                        apN = countJsonItems(apsJson);
+                        hasTopo = apN > 0 || mget >= 0;
+                    } else if (tb.contains("OBJ_")) {
+                        // 老固件 XML
+                        hasTopo = true;
+                        java.util.regex.Matcher mm = java.util.regex.Pattern
+                                .compile("<MGET_INST_NUM>(\\d+)</MGET_INST_NUM>")
+                                .matcher(tb);
+                        if (mm.find()) mget = Integer.parseInt(mm.group(1));
+                        Map<String, List<Map<String, String>>> g = groups(tb);
+                        StringBuilder aps = new StringBuilder("[");
+                        for (Map.Entry<String, List<Map<String, String>>> en : g.entrySet()) {
+                            String k = en.getKey();
+                            if (k.startsWith("OBJ_AJAX") || k.endsWith("_GET_ID")) continue;
+                            for (Map<String, String> inst : en.getValue()) {
+                                if (apN > 0) aps.append(",");
+                                aps.append(meshApJson(inst));
+                                apN++;
+                            }
                         }
+                        aps.append("]");
+                        apsJson = aps.toString();
                     }
                 }
             } catch (NotLogged nl) {
@@ -4184,7 +4300,6 @@ public class ZteClient {
             } catch (Exception e) {
                 trace("读 mesh 拓扑失败 " + msg(e));
             }
-            aps.append("]");
             hasTopo = hasTopo && (apN > 0 || mget >= 0);
 
             boolean mlo = "1".equals(mloStatus);
@@ -4204,13 +4319,20 @@ public class ZteClient {
                     }
                 }
             } catch (Exception ignore) { }
+            int nodeNum = apN > 0 ? apN : devNum;
+            // 固件用 MGET_INST_NUM>1 判真正组网，>1 时减掉主路由自己得到副路由数
+            int peerNum = nodeNum > 1 ? nodeNum - 1 : 0;
 
             String note;
             if ("slave".equals(role)) {
                 note = "这台路由器被并入了别的 Mesh 网络（主路由是另一台设备）。";
             } else if ("master".equals(role)) {
-                note = "已组网 " + (devNum > 0 ? devNum : 1) + " 台设备"
-                        + (mlo ? "，Wi-Fi 7 MLO 回程" : "") + "。";
+                if (peerNum > 0) {
+                    note = "已组网 " + peerNum + " 台设备" + (mlo ? "，Wi-Fi 7 MLO 回程" : "") + "。";
+                } else {
+                    note = "Mesh 已开启，但当前只有主路由（固件上报 " + (devNum > 0 ? devNum : 1)
+                            + " 台节点）。在原版管理页「MESH 组网配置」或中兴智慧生活 App 里添加副路由后，这里会显示完整拓扑。";
+                }
             } else {
                 note = "这台路由器还没有组 Mesh。在原版管理页「MESH 组网配置」或中兴智慧生活 App "
                         + "里添加 Mesh 设备后，这里会显示组网拓扑（主/副路由、回程频段、信号强度）。";
@@ -4225,7 +4347,7 @@ public class ZteClient {
                     + ",\"mlo\":" + mlo
                     + ",\"workMode\":" + jstr(workMode)
                     + ",\"topoVer\":" + jstr(topoVer)
-                    + ",\"aps\":" + aps
+                    + ",\"aps\":" + apsJson
                     + ",\"note\":" + jstr(note) + "}";
         } catch (NotLogged nl) {
             throw nl;

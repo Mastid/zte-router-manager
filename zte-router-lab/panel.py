@@ -376,27 +376,90 @@ def api_compat_redetect():
 
 # 拓扑 AP 实例字段 → 展示字段（各固件命名不一，逐个别名试）
 _MESH_AP_KEYS = {
-    "name": ("Alias", "APAlias", "DeviceName", "MeshDevName", "APName", "Name"),
-    "mac": ("MACAddress", "APMac", "MeshDevMAC", "MAC", "Proof"),
-    "ip": ("IPAddress", "APIP", "MeshDevIP", "IP"),
-    "band": ("AccessType", "ConnectFreBand", "FreBand", "LinkFreBand", "Band"),
-    "rate": ("LinkRate", "ConnectRate", "Rate", "Linkrate"),
-    "rssi": ("RSSI", "APRSSI", "RSSIValue"),
-    "role": ("TopologyType", "ApType", "Role", "DevType"),
+    "name": ("Alias", "APAlias", "DeviceName", "MeshDevName", "APName", "Name",
+             "deviceName", "apName", "devName", "hostname", "HostName", "SSID"),
+    "mac": ("MACAddress", "APMac", "MeshDevMAC", "MAC", "Proof",
+            "mac", "macAddr", "MacAddr", "macaddr", "DeviceMAC"),
+    "ip": ("IPAddress", "APIP", "MeshDevIP", "IP", "ip", "ipAddr", "IpAddr", "IPAddr"),
+    "band": ("AccessType", "ConnectFreBand", "FreBand", "LinkFreBand", "Band",
+             "band", "backhaulBand", "BackhaulBand", "workBand"),
+    "rate": ("LinkRate", "ConnectRate", "Rate", "Linkrate", "rate", "linkRate", "speed", "Speed"),
+    "rssi": ("RSSI", "APRSSI", "RSSIValue", "rssi", "signal", "Signal", "SignalStrength"),
+    "role": ("TopologyType", "ApType", "Role", "DevType", "role", "nodeType", "NodeType"),
 }
+
+# AP 特征字段（JSON 递归扫描时，含这些字段之一的对象才当作 AP 节点）
+_MESH_AP_HINT = ("Alias", "APAlias", "DeviceName", "MeshDevName", "APName", "Name",
+                 "MACAddress", "APMac", "MeshDevMAC", "MAC", "Proof",
+                 "backhaulBand", "BackhaulBand", "LinkRate", "RSSI")
 
 
 def _mesh_ap_map(inst):
     out = {}
     for k, keys in _MESH_AP_KEYS.items():
         for key in keys:
-            v = (inst.get(key) or "").strip()
-            if v:
+            v = (inst.get(key) or "")
+            v = v.strip() if isinstance(v, str) else str(v)
+            if v and v.lower() != "none":
                 out[k] = v
                 break
     # 没映射到的字段原样带给前端（新固件字段名未知时也能看到东西）
-    out["raw"] = {k: v for k, v in inst.items() if v not in ("", None)}
+    out["raw"] = {k: v for k, v in inst.items()
+                  if v not in ("", None) and not isinstance(v, (dict, list))}
     return out
+
+
+def _mesh_json_collect(node, out, _depth=0):
+    """递归扫描 JSON：凡是含 AP 特征字段的 dict 就算一个 Mesh 节点。"""
+    if _depth > 8:
+        return
+    if isinstance(node, dict):
+        if any(h in node for h in _MESH_AP_HINT):
+            out.append(_mesh_ap_map(node))
+        for v in node.values():
+            _mesh_json_collect(v, out, _depth + 1)
+    elif isinstance(node, list):
+        for v in node:
+            _mesh_json_collect(v, out, _depth + 1)
+
+
+def _mesh_topo_from_json(body):
+    """解析 GetALLAP 的 JSON 返回：{"apData":{"MGET_INST_NUM":n, ...AP节点...}}
+
+    固件字段名跨版本不一，这里递归扫描所有层，命中特征字段的对象即当作节点，
+    再按 (mac/name/ip) 去重，避免同一节点在不同层级被重复收集。
+    """
+    try:
+        d = json.loads(body)
+    except Exception:
+        return None, []
+    if not isinstance(d, dict):
+        return None, []
+    apdata = d.get("apData")
+    if not isinstance(apdata, dict):
+        apdata = d
+    mget = None
+    for src in (apdata, d):
+        v = src.get("MGET_INST_NUM") if isinstance(src, dict) else None
+        if v not in (None, ""):
+            try:
+                mget = int(v)
+                break
+            except (TypeError, ValueError):
+                pass
+    found = []
+    _mesh_json_collect(apdata, found)
+    _mesh_json_collect(d, found)
+    aps, seen = [], set()
+    for a in found:
+        key = (a.get("mac") or "", a.get("name") or "", a.get("ip") or "")
+        if key == ("", "", "") or key in seen:
+            continue
+        seen.add(key)
+        aps.append(a)
+    if mget is not None and mget <= 0:
+        mget = len(aps) if aps else None
+    return mget, aps
 
 
 def _userif_env():
@@ -439,14 +502,23 @@ def _mesh_status_raw():
 
 
 def _mesh_topo_raw():
-    """Mesh 拓扑：GetALLAP 的 XML。返回 (MGET_INST_NUM, ap实例列表)"""
+    """Mesh 拓扑：GetALLAP，返回 (MGET_INST_NUM, ap实例列表)。
+
+    新固件（巡天 BE6800 Pro+ / SR7310 等）走 vue_topo_data 返回 JSON，形如
+    {"apData":{"MGET_INST_NUM":n, ...AP节点...}}；老固件返回带 OBJ_ 的 XML。两种都接。
+    """
     try:
         st, txt = req(compat.path("topo") + "&_=%d" % int(time.time() * 1000))
-        if st != 200 or not txt or "OBJ_" not in txt:
+        if st != 200 or not txt:
             return None, []
-        m = re.search(r"<MGET_INST_NUM>(\d+)</MGET_INST_NUM>", txt)
+        body = txt.strip()
+        if body.startswith("{"):
+            return _mesh_topo_from_json(body)
+        if "OBJ_" not in body:
+            return None, []
+        m = re.search(r"<MGET_INST_NUM>(\d+)</MGET_INST_NUM>", body)
         n = int(m.group(1)) if m else None
-        g = groups(txt)
+        g = groups(body)
         insts = []
         for tag, lst in g.items():
             if tag.startswith("OBJ_AJAX") or tag.endswith("_GET_ID"):
@@ -492,6 +564,8 @@ def api_mesh():
     else:
         role = "off"
     dev_num = None
+    # 固件上报优先：t1905DevNum（meshstatus）→ MGET_INST_NUM（topo JSON/XML）；
+    # 都没有时用拓扑节点数。注意 MGET_INST_NUM 含主路由自己，>1 才算真正组网。
     for cand in (top.get("t1905DevNum"), mget, len(aps) or None):
         try:
             if cand is not None and int(cand) > 0:
@@ -499,14 +573,20 @@ def api_mesh():
                 break
         except (TypeError, ValueError):
             continue
+    node_num = len(aps) if aps else (dev_num or 0)
+    # 有效副路由数：固件用 MGET_INST_NUM>1 判组网成功，故 >1 时减掉主路由自己
+    peer_num = max(0, node_num - 1) if node_num > 1 else 0
 
     if role == "slave":
         role_label = "副路由（已并入其它网络）"
         note = "这台路由器被并入了别的 Mesh 网络（主路由是另一台设备）。"
     elif role == "master":
         role_label = "主路由"
-        note = "已组网 %d 台设备%s。" % (dev_num or (len(aps) or 1),
-                                        "，Wi-Fi 7 MLO 回程" if mlo else "")
+        if peer_num > 0:
+            note = "已组网 %d 台设备%s。" % (peer_num, "，Wi-Fi 7 MLO 回程" if mlo else "")
+        else:
+            note = ("Mesh 已开启，但当前只有主路由（固件上报 %d 台节点）。在原版管理页「MESH 组网配置」"
+                    "或中兴智慧生活 App 里添加副路由后，这里会显示完整拓扑。" % (dev_num or 1))
     else:
         role_label = "未启用"
         note = ("这台路由器还没有组 Mesh。在原版管理页「MESH 组网配置」或中兴智慧生活 App "
@@ -1075,7 +1155,7 @@ def band_of(inst):
 
 
 # ---------- 设备信息（面板自身运行环境，手机端由原生层提供） ----------
-APP_VER = "2.11.0"
+APP_VER = "2.13.0"
 START_TS = time.time()
 
 
