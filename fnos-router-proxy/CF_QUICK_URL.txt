@@ -1,0 +1,5 @@
+当前 Quick Tunnel 外网地址（随容器重建会变化）：
+https://von-graphics-serving-migration.trycloudflare.com/?t=zte-9f3a7c2b8e5d14a6
+
+查看最新地址：
+sudo docker logs zte-cf-quick 2>&1 | grep trycloudflare

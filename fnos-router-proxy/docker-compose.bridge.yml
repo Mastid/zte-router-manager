@@ -1,0 +1,20 @@
+# 完整独立文件：bridge 网络模式（当 NAS 的 Docker 不支持 host 网络时使用）
+# 用法（注意只指定本文件，不要叠加主文件）：
+#   docker compose -f docker-compose.bridge.yml up -d --build
+# 与 docker-compose.yml 二选一。bridge 下用 ports 把 NAS 端口映射到容器。
+services:
+  zte-router:
+    build: .
+    image: zte-router-proxy:local
+    container_name: zte-router-proxy
+    restart: unless-stopped
+    ports:
+      - "${ZTE_PORT:-8900}:${ZTE_PORT:-8900}"
+    environment:
+      - ZTE_HOST=${ZTE_HOST:-192.168.5.1}
+      - ZTE_PORT=${ZTE_PORT:-8900}
+      - ZTE_BIND=0.0.0.0
+      - ZTE_TOKEN=${ZTE_TOKEN:-please-change-this-token}
+      - TZ=Asia/Shanghai
+    # bridge 容器要访问路由器局域网地址（192.168.x.1），一般没问题。
+    # 极少数 NAS 的 bridge 出不了局域网，这时只能改回 host 模式。

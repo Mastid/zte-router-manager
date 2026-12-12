@@ -38,3 +38,7 @@ Thumbs.db
 
 # --- 自动发布凭据（本机自用，禁止入库）---
 android-build/.github_token
+
+# --- Python 缓存 ---
+**/__pycache__/
+**/*.pyc

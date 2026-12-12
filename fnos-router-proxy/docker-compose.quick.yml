@@ -1,0 +1,13 @@
+# Cloudflare Quick Tunnel（临时外网访问，无需账号/域名/token）
+# 一条命令起一个 https://随机.trycloudflare.com 地址，适合先用起来。
+# 注意：随机域名每次重建容器都会变；要固定域名请用 docker-compose.tunnel.yml + 正式 token。
+#
+# 启动：sudo docker compose -f docker-compose.quick.yml up -d
+# 看外网地址：sudo docker logs zte-cf-quick 2>&1 | grep trycloudflare
+services:
+  zte-cf-quick:
+    image: cloudflare/cloudflared:latest
+    container_name: zte-cf-quick
+    network_mode: host
+    restart: unless-stopped
+    command: tunnel --no-autoupdate --url http://127.0.0.1:8900

@@ -2419,21 +2419,36 @@ public class ZteClient {
             try {
                 List<Map<String, String>> arr = list(fetch("/?_type=vueData&_tag=vue_wifi_merger&_="
                         + System.currentTimeMillis()), "OBJ_WLANAP_ID");
+                // 官方口径：总开关取「兼容 2.4G(AP3)」那条的 ForceWiFi；遇真即停，
+                // 不能被主 2.4G(AP1) 那条可能存在的 ForceWiFi=0 覆盖成关闭。
+                Map<String, String> cp24 = null;
                 for (Map<String, String> it : arr) {
-                    if (it.containsKey("ForceWiFi")) { force = "1".equals(nz(it.get("ForceWiFi")).trim()); break; }
+                    if (up(nz(it.get("_InstID"))).endsWith("AP3")) { cp24 = it; break; }
+                }
+                if (cp24 != null && cp24.containsKey("ForceWiFi")) force = cpTrue(cp24.get("ForceWiFi"));
+                if (!force) {
+                    for (Map<String, String> it : arr) {
+                        if (it.containsKey("ForceWiFi") && cpTrue(it.get("ForceWiFi"))) { force = true; break; }
+                    }
                 }
                 String[][] wants = {{"2.4G", "AP3"}, {"5G", "AP7"}};
                 for (String[] w : wants) {
+                    Map<String, String> node = null;
                     for (Map<String, String> it : arr) {
-                        if (up(nz(it.get("_InstID"))).endsWith(w[1])) {
-                            if (cn++ > 0) cpItems.append(',');
-                            cpItems.append("{\"band\":").append(jstr(w[0]))
-                                    .append(",\"inst\":").append(jstr(nz(it.get("_InstID"))))
-                                    .append(",\"ssid\":").append(jstr(nz(it.get("ESSID"))))
-                                    .append(",\"on\":").append("1".equals(nz(it.get("Enable"))))
-                                    .append(",\"hidden\":").append("1".equals(nz(it.get("ESSIDHideEnable")))).append('}');
-                            break;
-                        }
+                        if (up(nz(it.get("_InstID"))).endsWith(w[1])) { node = it; break; }
+                    }
+                    // 实例名匹配不到时按数组位置兜底（[主2.4G,兼容2.4G,主5G,兼容5G] -> 1/3）
+                    if (node == null) {
+                        int idx = "AP3".equals(w[1]) ? 1 : 3;
+                        if (arr.size() > idx) node = arr.get(idx);
+                    }
+                    if (node != null) {
+                        if (cn++ > 0) cpItems.append(',');
+                        cpItems.append("{\"band\":").append(jstr(w[0]))
+                                .append(",\"inst\":").append(jstr(nz(node.get("_InstID"))))
+                                .append(",\"ssid\":").append(jstr(nz(node.get("ESSID"))))
+                                .append(",\"on\":").append(cpTrue(node.get("Enable")))
+                                .append(",\"hidden\":").append(cpTrue(node.get("ESSIDHideEnable"))).append('}');
                     }
                 }
             } catch (Exception ignored) {
@@ -2589,9 +2604,9 @@ public class ZteClient {
                         if (up(nz(it.get("_InstID"))).endsWith(m[2])) { old = it; break; }
                     }
                     String ssid = old.containsKey("ESSID") ? nz(old.get("ESSID")) : "";
-                    boolean on = "1".equals(nz(old.get("Enable")));
+                    boolean on = cpTrue(old.get("Enable"));
                     String pwd = "";
-                    boolean hidden = "1".equals(nz(old.get("ESSIDHideEnable")));
+                    boolean hidden = cpTrue(old.get("ESSIDHideEnable"));
                     if (given != null) {
                         String v = nz(str(given.get("ssid"))).trim();
                         if (!v.isEmpty()) ssid = v;
@@ -5410,6 +5425,14 @@ public class ZteClient {
         if (o instanceof Boolean) return (Boolean) o;
         String s = String.valueOf(o);
         return "true".equalsIgnoreCase(s) || "1".equals(s);
+    }
+
+    /** 兼容网络真值判断：与网页端 _truthy 完全一致，认 1/on/true/enable/enabled/yes */
+    private static boolean cpTrue(Object o) {
+        if (o instanceof Boolean) return (Boolean) o;
+        String s = nz(String.valueOf(o)).trim().toLowerCase();
+        return "1".equals(s) || "on".equals(s) || "true".equals(s)
+                || "enable".equals(s) || "enabled".equals(s) || "yes".equals(s);
     }
 
     private static String nz(String s) {

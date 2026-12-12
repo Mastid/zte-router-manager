@@ -1,0 +1,18 @@
+# Cloudflare 正式 Tunnel（固定域名、永久稳定、自带 HTTPS）
+# 由 setup_named_tunnel.sh 全自动配置 token/DNS/ingress，一般不用手动改这里。
+# 手动方式：到 Zero Trust -> Networks -> Tunnels 建隧道拿 TOKEN，填到 .env 的 CF_TUNNEL_TOKEN。
+services:
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: zte-cf-tunnel
+    restart: unless-stopped
+    command:
+      - tunnel
+      - --no-autoupdate
+      - --metrics
+      - 0.0.0.0:2002
+      - run
+      - --token
+      - ${CF_TUNNEL_TOKEN}
+    environment:
+      - TZ=Asia/Shanghai
