@@ -26,7 +26,9 @@ from Crypto.PublicKey import RSA
 
 import compat          # 固件族探测 / 资源解析（多机型适配）
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+# 支持打包版把「可写数据目录」与「只读资源目录」分离；默认两者都是源码目录，原有行为不变
+BASE_DIR = os.environ.get("ZTE_DATA_DIR") or os.path.dirname(os.path.abspath(__file__))
+RES_DIR = os.environ.get("ZTE_RES_DIR") or BASE_DIR
 HOST = os.environ.get("ZTE_HOST", "192.168.5.1")
 PORT = int(os.environ.get("ZTE_PORT", "8900"))
 # ZTE_BIND=0.0.0.0 时手机/PWA 可从局域网访问；此时自动要求访问码保护
@@ -1255,15 +1257,33 @@ def read_wifi_raw():
 
 
 def _read_net():
-    """外网实时计数器：只读一次 home_device_data，给 1 秒轮询用（比 /api/all 轻得多）"""
+    """外网实时计数器：只读一次 home_device_data，给 1 秒轮询用（比 /api/all 轻得多）
+    顺带带上在线设备数（走 5 秒缓存的 clients 原始数据，几乎不增加路由器压力）"""
     home = vget("device", "vue_home_device_data")
     basic = (home.get("OBJ_HOME_BASICINFO_ID") or [{}])[0]
+    count = None
+    wired = 0
+    try:
+        clients = _clients_raw().get("OBJ_CLIENTS_ID") or []
+        count = len(clients)
+        wired = sum(1 for c in clients if "802.11" not in (c.get("InterfaceType") or ""))
+    except Exception:
+        pass
+    if count is None:
+        try:
+            count = int(str(basic.get("AccessDevNum") or "").strip())
+            wired = 0
+        except Exception:
+            count = None
     return {
         "ok": True,
         "status": basic.get("WANStatus", ""),
         "up": basic.get("WANUpRate", ""),
         "down": basic.get("WANDownRate", ""),
         "speed": basic.get("WANSpeed", ""),
+        "count": count,
+        "wired": wired,
+        "wireless": (count - wired) if count is not None else None,
         "ts": int(time.time() * 1000),
     }
 
@@ -3179,7 +3199,7 @@ def bind_del(body):
 # 不需要公网 IP、不需要域名、不需要在路由器上开端口。
 
 REMOTE = {"proc": None, "url": None, "err": None, "log": [], "at": 0, "target": None}
-CF_BIN = os.path.join(BASE_DIR, "bin", "cloudflared.exe")
+CF_BIN = os.environ.get("ZTE_CF_BIN") or os.path.join(BASE_DIR, "bin", "cloudflared.exe")
 CF_URL_RE = re.compile(r"https://[a-z0-9][a-z0-9-]*\.trycloudflare\.com")
 
 
@@ -3477,7 +3497,7 @@ class H(BaseHTTPRequestHandler):
         self.wfile.write(b)
 
     def _file(self, name, ctype):
-        p = os.path.join(BASE_DIR, name)
+        p = os.path.join(RES_DIR, name)
         if not os.path.exists(p):
             self._json({"error": "missing " + name}, 404)
             return

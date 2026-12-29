@@ -25,7 +25,7 @@ import os
 import re
 import time
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+BASE_DIR = os.environ.get("ZTE_DATA_DIR") or os.path.dirname(os.path.abspath(__file__))
 CACHE_FILE = os.path.join(BASE_DIR, "logs", "compat.json")
 PROBE_LOG = os.path.join(BASE_DIR, "logs", "compat.log")
 

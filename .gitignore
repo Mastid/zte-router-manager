@@ -42,3 +42,11 @@ android-build/.github_token
 # --- Python 缓存 ---
 **/__pycache__/
 **/*.pyc
+
+# --- Windows 打包产物 ---
+windows-build/build/
+windows-build/dist/
+windows-build/output/
+windows-build/res/
+windows-build/ZteRouterManager.spec
+windows-build/build_*.log
