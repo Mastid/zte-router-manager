@@ -1136,9 +1136,14 @@
   /* ================= ZTE 风格首页与侧栏（对齐原厂控制面板布局） ================= */
   .legacy-home{display:none!important}
   .topo{display:flex;align-items:flex-start;justify-content:center;padding:14px 6px 26px}
-  .tp-node{flex:0 0 auto;width:132px;text-align:center}
+  .tp-node{flex:0 0 auto;width:132px;text-align:center;cursor:pointer;border-radius:14px;
+    padding:6px 0 8px;transition:background .18s,transform .18s;-webkit-tap-highlight-color:transparent}
+  .tp-node:hover,.tp-node:focus-visible{background:var(--soft);outline:none}
+  .tp-node:hover .tp-circle{transform:translateY(-2px);box-shadow:0 12px 26px rgba(20,80,160,.22)}
+  .tp-node:active{transform:scale(.97)}
   .tp-circle{width:92px;height:92px;margin:0 auto 12px;border-radius:50%;display:grid;place-items:center;
-    background:var(--card);box-shadow:0 8px 22px rgba(20,80,160,.13);border:1px solid var(--line)}
+    background:var(--card);box-shadow:0 8px 22px rgba(20,80,160,.13);border:1px solid var(--line);
+    transition:transform .18s,box-shadow .18s}
   .tp-circle svg{width:52px;height:52px}
   .tp-net svg{width:72px;height:72px;color:#1e7ae0}
   .tp-router svg{width:60px;height:60px;color:#1c2b3a}
@@ -1148,6 +1153,7 @@
   .tp-name{display:block;font-size:15px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .tp-pill{display:inline-block;margin-top:8px;padding:3px 14px;border-radius:12px;font-size:11.5px;
     background:var(--soft);color:var(--muted);border:1px solid var(--line)}
+  .tp-link[data-jump]{cursor:pointer}
   .tp-link{flex:0 0 136px;display:flex;flex-direction:column;align-items:center;gap:5px;padding-top:30px}
   .tp-line{display:block;width:100%;height:1px;background:linear-gradient(90deg,transparent,#a9c6e8 18%,#a9c6e8 82%,transparent)}
   .tp-rate{display:inline-flex;align-items:center;gap:3px;font-size:11px;color:var(--muted);white-space:nowrap}
@@ -1198,13 +1204,13 @@
       background:linear-gradient(180deg,#2388ec 0%,#1573d8 48%,#0f62c6 100%);
       -webkit-backdrop-filter:none;backdrop-filter:none;box-shadow:2px 0 14px rgba(16,80,160,.16)}
     html[data-theme="dark"] .dock{background:linear-gradient(180deg,#1a6fd0 0%,#1259ae 48%,#0d4a92 100%)}
-    .dock:before{content:"ZTE中兴";display:block;font-size:25px;font-weight:700;letter-spacing:.5px;color:#fff;
+    .dock:before{content:"ZTE中兴";display:block;font-size:28px;font-weight:700;letter-spacing:.5px;color:#fff;
       padding:26px 14px 30px;border-bottom:none;margin-bottom:10px;white-space:nowrap}
     .dock .dock-pill{background:#fff;box-shadow:0 4px 12px rgba(9,60,130,.22);border-radius:10px}
     html[data-theme="dark"] .dock .dock-pill{background:#fff}
     .dock button{flex:none;flex-direction:row;align-items:center;justify-content:flex-start;gap:12px;width:100%;
-      padding:11px 16px;font-size:14px;border-radius:10px;color:rgba(255,255,255,.9);font-weight:500}
-    .dock button svg{width:18px;height:18px;stroke-width:1.8}
+      padding:12px 16px;font-size:16px;border-radius:10px;color:rgba(255,255,255,.9);font-weight:500}
+    .dock button svg{width:20px;height:20px;stroke-width:1.8}
     .dock button.on,.dock button.on:hover{background:none;color:#1877e0;font-weight:700}
     .dock button.on svg{transform:none}
     .dock button:hover{background:rgba(255,255,255,.13);color:#fff}
@@ -1334,7 +1340,7 @@
   <div class="page" id="pgHome">
     <!-- 网络拓扑：互联网 ↔ 路由器 ↔ 接入设备 -->
     <section class="topo" id="homeTopo">
-      <div class="tp-node">
+      <div class="tp-node" data-jump="net" role="button" tabindex="0" title="查看网络设置">
         <div class="tp-circle tp-net">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round">
             <circle cx="12" cy="12" r="9.2"/>
@@ -1345,12 +1351,12 @@
         <b class="tp-name">互联网</b>
         <span class="tp-pill" id="tpNetState">已连接</span>
       </div>
-      <div class="tp-link">
+      <div class="tp-link" data-jump="net" role="button" tabindex="0" title="查看网络设置">
         <span class="tp-rate up"><i>↑</i> <em id="tpUp">—</em></span>
         <i class="tp-line"></i>
         <span class="tp-rate dn"><i>↓</i> <em id="tpDown">—</em></span>
       </div>
-      <div class="tp-node">
+      <div class="tp-node" data-jump="set" data-set="sys" role="button" tabindex="0" title="查看路由器信息">
         <div class="tp-circle tp-router">
           <svg viewBox="0 0 24 24" fill="currentColor">
             <rect x="8" y="2.2" width="2.4" height="8" rx="1.1"/><rect x="13.6" y="2.2" width="2.4" height="8" rx="1.1"/>
@@ -1362,7 +1368,7 @@
         <span class="tp-pill" id="tpMesh">组网：1 台</span>
       </div>
       <div class="tp-link tp-link2"><i class="tp-line"></i></div>
-      <div class="tp-node">
+      <div class="tp-node" data-jump="dev" role="button" tabindex="0" title="查看在线设备">
         <div class="tp-circle tp-cli">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
             <rect x="2.5" y="4.5" width="13" height="9.6" rx="1.4"/><path d="M6.5 18h5"/>
@@ -1594,7 +1600,7 @@
   <!-- 系统设置 -->
   <div class="page hidden" id="pgSet">
     <div class="set-list">
-      <div class="set-item">
+      <div class="set-item" data-set="sys">
         <button class="set-row" type="button"><span>关于系统</span><i>›</i></button>
         <div class="set-panel hidden">
           <section class="card">
@@ -4447,6 +4453,34 @@ document.addEventListener('click', (e) => {
   if (open) setTimeout(() => {
     try { item.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch (err) {}
   }, 80);
+});
+
+// 首页拓扑节点：点击跳转到对应设置界面（互联网→网络 / 路由器→系统·关于系统 / 接入设备→在线设备）
+function openSetItem(name) {
+  const item = document.querySelector('#pgSet .set-item[data-set="' + name + '"]');
+  if (!item) return;
+  document.querySelectorAll('#pgSet .set-item').forEach((it) => {
+    const p = it.querySelector('.set-panel');
+    const on = it === item;
+    it.classList.toggle('open', on);
+    if (p) p.classList.toggle('hidden', !on);
+  });
+  setTimeout(() => {
+    try { item.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (err) {}
+  }, 120);
+}
+document.addEventListener('click', (e) => {
+  const t = e.target && e.target.closest ? e.target.closest('[data-jump]') : null;
+  if (!t) return;
+  go(t.dataset.jump);
+  if (t.dataset.set) openSetItem(t.dataset.set);
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' && e.key !== ' ') return;
+  const t = e.target && e.target.closest ? e.target.closest('[data-jump]') : null;
+  if (!t) return;
+  e.preventDefault();
+  t.click();
 });
 
 document.querySelectorAll('.dock button').forEach((b) => {
