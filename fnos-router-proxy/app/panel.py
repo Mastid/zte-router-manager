@@ -74,6 +74,7 @@ def _panel_addr():
 ROUTER = threading.RLock()
 # pwd 只存在内存里，用于会话掉线后自动重登，退出即清空
 S = {"logged": False, "token": None, "sess": None, "error": None, "at": 0, "pwd": None, "wpwd": {},
+     "tok_hist": [],  # 最近轮换过的令牌（密码密文可能用链上任意一个加密，兜底解密用）
      # kick: 上一次成功顶掉的设备；pending: 当前占着名额没顶成的设备；claim: 用户主动登录过
      "kick": None, "pending": None, "preempt_at": 0, "claim": False}
 # mode: 会话令牌的携带位置（body=固件行为）；last: 最近一次响应的头，仅用于诊断
@@ -184,8 +185,13 @@ def req(path, data=None, timeout=12):
             resp = OPENER.open(r, timeout=timeout)
             G["last"] = dict(resp.headers)
             tok = resp.headers.get("x_xsrf_token")
+            G["last_xsrf"] = tok or ""
             if tok:
                 S["token"] = tok
+                hist = S.setdefault("tok_hist", [])
+                if not hist or hist[-1] != tok:
+                    hist.append(tok)
+                    del hist[:-32]
             return resp.status, resp.read().decode("utf-8", "replace")
         except urllib.error.HTTPError as e:
             G["last"] = dict(e.headers)
@@ -1009,7 +1015,7 @@ def _login_once(password, prefer_header=False):
     if res.get("login_need_refresh"):
         # 拿到会话≠真的生效：可能被别的设备占着（返回 LOGIN_PREEMPT_ID），交给 _claim 确认
         _st = res.get("sess_token") or sess
-        S.update(token=_st, sess=_st, pwd=password, wpwd={})
+        S.update(token=_st, sess=_st, pwd=password, wpwd={}, tok_hist=[_st])
         return True, None, False
 
     lock = res.get("lockingTime") or 0
@@ -1431,71 +1437,111 @@ def _slog_pwd(msg):
 def _read_psk(inst, cache_key, use_cache=True):
     """
     按 PSK 实例读当前密码（主 SSID 与兼容网络的 PSK 实例名不同，逻辑一样）。
-    关键：路由器是用「本次请求携带的 _sessionTOKEN」作为 AES 口令加密的，
-    响应头里的 x_xsrf_token 是下一次用的新令牌，不能拿来解密。
-    另外连续多次调用会触发路由器的保护机制，所以读到就缓存。
+
+    固件前端（app.js）：GetPassword 返回的 KeyPassphrase 用 AES-CBC 加密，
+    key=SHA256(令牌)，iv=SHA256(令牌倒序) 前 16 字节；令牌取 g_sessionTmpToken，
+    而 g_sessionTmpToken 在每次响应拦截器里被响应头 x_xsrf_token 覆盖
+    （登录时先是响应 JSON 的 sess_token）。不同固件版本取链上哪一枚令牌不一致，
+    所以这里把「本次发送携带的令牌 / 响应头新令牌 / 登录 sess / 最近轮换过的全部令牌」
+    都当候选试一遍，并在同一把 ROUTER 锁内完成 发请求→读响应头，避免轮询线程抢走令牌。
+    连续多次调用会触发路由器的保护机制，读到就缓存；读不到不缓存（下次点眼睛可重试）。
     """
     ensure()
-    if use_cache and cache_key in S["wpwd"]:
+    if use_cache and S["wpwd"].get(cache_key):
         return S["wpwd"][cache_key]
-    tok = S["token"] or ""
     form = {
         "IF_ACTION": "GetPassword",
         "ACTION_TYPE": "wlanPassword",
         "_InstID_PASS": inst,
         "PASSTYPE": "PSK",
     }
+    sent = xsrf = ""
+    txt = ""
     for attempt in (0, 1):
-        time.sleep(0.3)                 # 路由器对连续读密码敏感，稍作间隔
-        tok = S["token"] or ""          # 必须用发请求那一刻的令牌解密
-        form["_sessionTOKEN"] = tok
-        st, txt = req("/?_type=vueData&_tag=vuecfg_data", form)
+        time.sleep(0.25)                # 路由器对连续读密码敏感，稍作间隔
+        with ROUTER:                    # 整个「取令牌→发请求→记响应头」不许别的请求插进来
+            sent = S["token"] or ""
+            form["_sessionTOKEN"] = sent
+            G["last_xsrf"] = ""
+            st, txt = req("/?_type=vueData&_tag=vuecfg_data", form)
+            xsrf = G.get("last_xsrf") or ""
         if not _dead(txt):
             break
         S["logged"] = False
         if attempt == 0 and _relogin():
             continue
         raise RuntimeError("NOT_LOGGED")
+
     g = groups(txt)
     items = g.get("OBJ_WLANPSK_ID") or []
-    # 固件通常用「本次请求携带的 _sessionTOKEN」加密；部分新固件（BE6800 Pro+ 等）
-    # 改为用响应头 x_xsrf_token 轮换后的新令牌加密，两种都试一遍
-    tok_post = S["token"] or tok
-    # 固件前端 g_sessionTmpToken 始终是登录时返回的 sess_token（不随 x_xsrf_token 轮换），
-    # 密码密文用它在页面端 decodePara 解密；再兜底试发请求令牌 / 轮换后令牌
-    key_pairs = []
-    for k in (S.get("sess"), tok, tok_post):
-        if k and (k, k[::-1]) not in key_pairs:
-            key_pairs.append((k, k[::-1]))
+
+    # 候选令牌（最近/最可能的排前面）
+    keys = []
+
+    def _addk(k):
+        k = str(k or "")
+        if k and k not in keys:
+            keys.append(k)
+
+    for k in (xsrf, S["token"], sent, S.get("sess")):
+        _addk(k)
+    for k in reversed(S.get("tok_hist") or []):
+        _addk(k)
+
+    def _sig(k):
+        k = str(k or "")
+        if not k:
+            return "-"
+        return "%d:%s..%s" % (len(k), hashlib.md5(k.encode("utf-8")).hexdigest()[:6], k[-4:])
 
     def _plain_ok(v):
-        return bool(v) and 8 <= len(v) <= 63 and all(32 <= ord(ch) < 127 for ch in v)
+        return bool(v) and 1 <= len(v) <= 63 and all(32 <= ord(ch) < 127 for ch in v)
 
     def _dec(raw):
+        """返回 (明文, 命中方式)；解不出返回 ('', '')"""
+        raw = str(raw or "").strip()
         if not raw:
-            return ""
-        raw = str(raw).strip()
-        if not raw:
-            return ""
-        for a, b in key_pairs:
-            try:
-                v = dec_para(raw, a, b).strip()
-            except Exception:
-                continue
-            if _plain_ok(v):
-                return v
+            return "", ""
+        try:
+            raw_b = base64.b64decode(raw, validate=False)
+        except Exception:
+            raw_b = b""
+        if raw_b and len(raw_b) % 16 == 0:
+            for ki, k in enumerate(keys):
+                kb = hashlib.sha256(k.encode("utf-8")).digest()
+                rb = hashlib.sha256(k[::-1].encode("utf-8")).digest()
+                # v1 = 固件实现（iv 取 SHA256(倒序) 前16）；v2 取后16；v3 key/iv 互换
+                for label, key, iv in (("v1", kb, rb[:16]), ("v2", kb, rb[16:]), ("v3", rb, kb[:16])):
+                    try:
+                        pt = AES.new(key, AES.MODE_CBC, iv).decrypt(raw_b)
+                    except Exception:
+                        continue
+                    try:
+                        s = pt.rstrip(b"\x00").decode("utf-8")
+                    except Exception:
+                        s = ""
+                    if _plain_ok(s):
+                        return s, "k%d/%s/zero" % (ki, label)
+                    n = pt[-1] if pt else 0
+                    if 1 <= n <= 16 and pt[-n:] == bytes([n]) * n:
+                        try:
+                            s = pt[:-n].decode("utf-8")
+                        except Exception:
+                            s = ""
+                        if _plain_ok(s):
+                            return s, "k%d/%s/pkcs7" % (ki, label)
         # 明文兜底：只接受不像 base64 密文的串，避免把解不开的密文当密码显示
         if _plain_ok(raw) and not (len(raw) % 4 == 0 and re.match(r"^[A-Za-z0-9+/=]+$", raw)):
-            return raw
-        return ""
+            return raw, "plain"
+        return "", ""
 
     def _item_pwd(it):
         # 不同固件密文放在不同字段：老款 KeyPassphrase，新款可能只填 PreSharedKey
         for f in ("KeyPassphrase", "PreSharedKey"):
-            v = _dec(it.get(f))
+            v, how = _dec(it.get(f))
             if v:
-                return v, f
-        return "", ""
+                return v, f, how
+        return "", "", ""
 
     # 1) 先按实例名精确匹配（返回里常同时带两个频段）
     hit = [it for it in items
@@ -1503,29 +1549,34 @@ def _read_psk(inst, cache_key, use_cache=True):
     if not hit and len(items) == 1:
         hit = items
     got_all = [_item_pwd(it) for it in hit]
-    got = [v for v, f in got_all if v]
-    where = ",".join(sorted({f for v, f in got_all if f}))
-    if len(set(got)) == 1 and got:
-        S["wpwd"][cache_key] = got[0]
-        return got[0]
+    got = [v for v, f, how in got_all if v]
+    where = ",".join(sorted({f for v, f, how in got_all if f}))
+    how_hit = ",".join(sorted({how for v, f, how in got_all if how}))
 
-    # 2) 匹配不到时把返回条目都试一遍：只有「唯一」能解出可打印密码才采用，
-    #    多个都能解说明固件没按实例返回，宁可不显示也不能张冠李戴
+    # 2) 匹配不到时把返回条目都试一遍：只有「唯一」能解出可打印密码才采用
     every = []
     for it in items:
         v = _item_pwd(it)[0]
         if v and v not in every:
             every.append(v)
+
     diag = ";".join("%s=%d" % (f, len(str(it.get(f) or "")))
                     for it in items[:2] for f in ("KeyPassphrase", "PreSharedKey"))
-    _slog_pwd("%s hit=%d got=%d every=%d field=%s tok_changed=%s raw=%s keys=%s" % (
-        inst, len(hit), len(got), len(every), where or "-",
-        "Y" if tok_post != tok else "N", diag,
-        ",".join(sorted({k for it in items for k in it.keys()}))[:300]))
+    raw0 = ""
+    if items:
+        raw0 = str(items[0].get("KeyPassphrase") or "")
+    _slog_pwd("%s hit=%d got=%d every=%d field=%s how=%s keys=%d sent=%s xsrf=%s sess=%s hist=%d rawlen=%d raw=%s fields=%s" % (
+        inst, len(hit), len(got), len(every), where or "-", how_hit or "-",
+        len(keys), _sig(sent), _sig(xsrf), _sig(S.get("sess")), len(S.get("tok_hist") or []),
+        len(raw0), raw0[:64], diag))
+
+    if len(set(got)) == 1 and got:
+        S["wpwd"][cache_key] = got[0]
+        return got[0]
     if not hit and len(every) == 1:
         S["wpwd"][cache_key] = every[0]
         return every[0]
-    S["wpwd"][cache_key] = ""
+    S["wpwd"].pop(cache_key, None)      # 失败不缓存，下一次还能重试
     return ""
 
 
