@@ -73,7 +73,7 @@ def _panel_addr():
 # 路由器每次响应都会轮换一次性令牌，所有请求必须串行，否则并发会把令牌抢废（返回 1452 页面过期）
 ROUTER = threading.RLock()
 # pwd 只存在内存里，用于会话掉线后自动重登，退出即清空
-S = {"logged": False, "token": None, "error": None, "at": 0, "pwd": None, "wpwd": {},
+S = {"logged": False, "token": None, "sess": None, "error": None, "at": 0, "pwd": None, "wpwd": {},
      # kick: 上一次成功顶掉的设备；pending: 当前占着名额没顶成的设备；claim: 用户主动登录过
      "kick": None, "pending": None, "preempt_at": 0, "claim": False}
 # mode: 会话令牌的携带位置（body=固件行为）；last: 最近一次响应的头，仅用于诊断
@@ -1008,7 +1008,8 @@ def _login_once(password, prefer_header=False):
 
     if res.get("login_need_refresh"):
         # 拿到会话≠真的生效：可能被别的设备占着（返回 LOGIN_PREEMPT_ID），交给 _claim 确认
-        S.update(token=res.get("sess_token") or sess, pwd=password, wpwd={})
+        _st = res.get("sess_token") or sess
+        S.update(token=_st, sess=_st, pwd=password, wpwd={})
         return True, None, False
 
     lock = res.get("lockingTime") or 0
@@ -1135,7 +1136,7 @@ def relogin_force(password=None):
         JAR.clear()
     except Exception:
         pass
-    S.update(logged=False, token=None, error=None, kick=None, pending=None)
+    S.update(logged=False, token=None, sess=None, error=None, kick=None, pending=None)
     ok = login(pwd, preempt=True)
     if ok:
         return True, None
@@ -1460,8 +1461,10 @@ def _read_psk(inst, cache_key, use_cache=True):
     # 固件通常用「本次请求携带的 _sessionTOKEN」加密；部分新固件（BE6800 Pro+ 等）
     # 改为用响应头 x_xsrf_token 轮换后的新令牌加密，两种都试一遍
     tok_post = S["token"] or tok
+    # 固件前端 g_sessionTmpToken 始终是登录时返回的 sess_token（不随 x_xsrf_token 轮换），
+    # 密码密文用它在页面端 decodePara 解密；再兜底试发请求令牌 / 轮换后令牌
     key_pairs = []
-    for k in (tok, tok_post):
+    for k in (S.get("sess"), tok, tok_post):
         if k and (k, k[::-1]) not in key_pairs:
             key_pairs.append((k, k[::-1]))
 
@@ -3803,7 +3806,7 @@ class H(BaseHTTPRequestHandler):
             except Exception:
                 pass
             JAR.clear()
-            S.update(logged=False, token=None, error=None, pwd=None, wpwd={},
+            S.update(logged=False, token=None, sess=None, error=None, pwd=None, wpwd={},
                      kick=None, pending=None, preempt_at=0, claim=False)
             self._json({"ok": True})
             return
@@ -3877,7 +3880,7 @@ def adopt_session():
         install_cookie("SID_HTTPS_", sid)
         install_cookie("_TESTCOOKIESUPPORT_HTTPS_", "1")
     if tok:
-        S.update(logged=True, token=tok, error=None, at=time.time())
+        S.update(logged=True, token=tok, sess=tok, error=None, at=time.time())
 
 
 def main():

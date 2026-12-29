@@ -110,15 +110,105 @@ def url_of(settings=None):
     return "http://%s:%d/" % (host, s["port"])
 
 
+def _ui_log(msg):
+    try:
+        with open(os.path.join(DATA_DIR, "logs", "widget.log"), "a", encoding="utf-8") as f:
+            f.write("%s %s\n" % (time.strftime("%H:%M:%S"), msg))
+    except Exception:
+        pass
+
+
+_CHROMIUM_KEYS = ("chrome", "msedge", "turbo", "brave", "chromium", "qqbrowser",
+                  "360chrome", "360se", "vivaldi", "opera")
+
+
+def _default_browser_exe():
+    """从注册表读 http 协议的默认浏览器 exe 路径（读不到返回空串）"""
+    try:
+        import winreg
+        k = winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                           r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\http\UserChoice")
+        prog = winreg.QueryValueEx(k, "ProgId")[0]
+        k2 = winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, prog + r"\shell\open\command")
+        cmd = winreg.QueryValueEx(k2, "")[0]
+        m = re.match(r'\s*"([^"]+\.exe)"', cmd, re.I) or re.match(r"\s*(\S+\.exe)", cmd, re.I)
+        if m and os.path.exists(m.group(1)):
+            return m.group(1)
+    except Exception:
+        pass
+    return ""
+
+
+def _browser_candidates():
+    out = []
+    d = _default_browser_exe()
+    if d:
+        out.append(d)
+    envs = [os.environ.get("ProgramFiles(x86)"), os.environ.get("ProgramFiles"),
+            os.environ.get("LOCALAPPDATA")]
+    rel = [
+        r"Microsoft\Edge\Application\msedge.exe",
+        r"Google\Chrome\Application\chrome.exe",
+        r"Microsoft\Edge Beta\Application\msedge.exe",
+    ]
+    for e in envs:
+        if not e:
+            continue
+        for r in rel:
+            p = os.path.join(e, r)
+            if p not in out and os.path.exists(p):
+                out.append(p)
+    return out
+
+
+def _open_app_window(url):
+    """用 Chromium 系浏览器的 --app 模式 + 独立用户目录打开「控制面板」独立窗口。
+
+    独立 user-data-dir 让新窗口不依赖/不打扰用户正在用的浏览器会话，
+    避免默认浏览器（如被托管的定制浏览器）只新建空白标签页不导航的问题。
+    """
+    prof = os.path.join(DATA_DIR, "browser")
+    for exe in _browser_candidates():
+        try:
+            if not os.path.exists(exe):
+                continue
+            base = os.path.basename(exe).lower()
+            if not any(k in base for k in _CHROMIUM_KEYS):
+                continue
+            args = [exe, "--user-data-dir=" + prof, "--app=" + url,
+                    "--window-size=1180,840", "--no-first-run",
+                    "--no-default-browser-check", "--disable-translate"]
+            subprocess.Popen(args, creationflags=0x00000008 | 0x00000200, close_fds=True)
+            _ui_log("open_app_window ok: %s" % exe)
+            return True
+        except Exception as e:
+            _ui_log("open_app_window fail %s: %r" % (exe, e))
+    return False
+
+
 def open_browser(url):
+    """打开面板：优先独立应用窗口，失败再退回默认浏览器（startfile → ShellExecuteW → cmd start）。"""
+    if _open_app_window(url):
+        return
     try:
         os.startfile(url)
-    except Exception:
-        try:
-            subprocess.Popen(["cmd", "/c", "start", "", url],
-                             creationflags=0x08000000)
-        except Exception:
-            pass
+        _ui_log("open_browser startfile ok: %s" % url)
+        return
+    except Exception as e:
+        _ui_log("open_browser startfile fail: %r" % (e,))
+    try:
+        rc = ctypes.windll.shell32.ShellExecuteW(None, "open", url, None, None, 1)
+        _ui_log("open_browser ShellExecuteW rc=%s" % rc)
+        if rc > 32:
+            return
+    except Exception as e:
+        _ui_log("open_browser ShellExecuteW fail: %r" % (e,))
+    try:
+        subprocess.Popen('start "" "%s"' % url, shell=True,
+                         creationflags=0x08000000)
+        _ui_log("open_browser cmd start ok: %s" % url)
+    except Exception as e:
+        _ui_log("open_browser cmd start fail: %r" % (e,))
 
 
 def restart_app():
@@ -405,7 +495,20 @@ NULL_PEN = 8
 KEEP_CB = []
 
 
-def register_class(name, proc):
+IDC_ARROW = 32512
+IDC_HAND = 32649
+WM_SETCURSOR = 0x0020
+
+try:
+    u32.LoadCursorW.restype = wintypes.HANDLE
+    u32.LoadCursorW.argtypes = [wintypes.HINSTANCE, ctypes.c_void_p]
+    u32.SetCursor.restype = wintypes.HANDLE
+    u32.SetCursor.argtypes = [wintypes.HANDLE]
+except Exception:
+    pass
+
+
+def register_class(name, proc, cursor=IDC_ARROW):
     cb = WNDPROC(proc)
     KEEP_CB.append((name, cb))  # 保活回调，避免被 GC 后窗口过程悬空
     cls = WNDCLASSW()
@@ -413,6 +516,11 @@ def register_class(name, proc):
     cls.lpfnWndProc = ctypes.cast(cb, ctypes.c_void_p)
     cls.hInstance = k32.GetModuleHandleW(None)
     cls.hbrBackground = 0
+    # 不设 hCursor 时系统会沿用上一个窗口的光标（常常是「后台忙」转圈），必须显式指定
+    try:
+        cls.hCursor = u32.LoadCursorW(None, ctypes.c_void_p(cursor))
+    except Exception:
+        cls.hCursor = 0
     cls.lpszClassName = name
     return u32.RegisterClassW(ctypes.byref(cls))
 
@@ -736,6 +844,11 @@ def widget_proc(hwnd, msg, wp, lp):
             return 0
     if msg == WM_ERASEBKGND:
         return 1
+    if msg == WM_SETCURSOR:
+        ch = u32.LoadCursorW(None, ctypes.c_void_p(IDC_HAND))
+        if ch:
+            u32.SetCursor(ch)
+        return 1
     if msg == WM_LBUTTONDOWN:
         r = RECT()
         u32.GetWindowRect(hwnd, ctypes.byref(r))
@@ -745,7 +858,7 @@ def widget_proc(hwnd, msg, wp, lp):
     if msg == WM_MOUSEMOVE and WIDGET_DRAG:
         x, y = _short(lp), _short(lp >> 16)
         dx, dy = x - WIDGET_DRAG[0], y - WIDGET_DRAG[1]
-        if abs(dx) + abs(dy) > 3:
+        if abs(dx) + abs(dy) > 6:
             WIDGET_DRAG[4] = True
             u32.MoveWindow(hwnd, WIDGET_DRAG[2] + dx, WIDGET_DRAG[3] + dy,
                            WIDGET_W, WIDGET_H, True)
@@ -760,6 +873,7 @@ def widget_proc(hwnd, msg, wp, lp):
             SETTINGS["widget_x"], SETTINGS["widget_y"] = r.left, r.top
             save_settings(SETTINGS)
         else:
+            _ui_log("widget click -> open panel (%s)" % url_of())
             open_browser(url_of())
         return 0
     if msg == WM_RBUTTONUP:
@@ -772,7 +886,7 @@ def create_widget():
     global WIDGET_HWND, WIDGET_TOPMOST
     if WIDGET_HWND:
         return
-    register_class("ZteRouterWidget", widget_proc)
+    register_class("ZteRouterWidget", widget_proc, cursor=IDC_HAND)
     wa = RECT()
     u32.SystemParametersInfoW(SPI_GETWORKAREA, 0, ctypes.byref(wa), 0)
     x = int(SETTINGS.get("widget_x", -1))
