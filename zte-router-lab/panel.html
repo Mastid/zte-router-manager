@@ -3384,8 +3384,7 @@ function renderHomeWifi() {
     whFetchPwd(w.band);
     const p = WH_PWD[w.band];
     if (p === undefined) pwdText = '读取中…';
-    else if (p === null) pwdText = '读取失败，点眼睛重试';
-    else if (!p) pwdText = '（未设置密码）';
+    else if (!p) pwdText = '读取失败，点眼睛重试';
     else pwdText = WH_SHOWN[w.band] ? p : '•'.repeat(Math.min(p.length, 14));
   }
   if (pwdEl) pwdEl.textContent = pwdText;
@@ -3407,7 +3406,7 @@ function renderHomeWifi() {
     eye.onclick = () => {
       const cur = whCur(); if (!cur) return;
       WH_SHOWN[cur.band] = !WH_SHOWN[cur.band];
-      if (WH_SHOWN[cur.band] && WH_PWD[cur.band] === null) WH_PWD[cur.band] = undefined;   // 失败后点眼睛重试
+      if (WH_SHOWN[cur.band] && !WH_PWD[cur.band]) WH_PWD[cur.band] = undefined;   // 失败后点眼睛重试
       renderHomeWifi();
     };
   }

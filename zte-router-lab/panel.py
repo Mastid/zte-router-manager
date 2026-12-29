@@ -1296,6 +1296,42 @@ def api_net():
         return {"ok": False, "error": str(e), "ts": int(time.time() * 1000)}
 
 
+_UPTIME_C = {"at": 0.0, "val": ""}
+
+
+def _router_uptime():
+    """路由器整机运行时长（秒）。
+
+    BE6800 Pro+ 等新固件的 wan 对象里没有 UpTime，整机运行时长在原厂「系统信息」
+    用的 home_managreg_lua → OBJ_DEVINFO_ID[0].UpTime（秒），单独取并做短缓存。
+    """
+    now = time.time()
+    ttl = 60 if _UPTIME_C["val"] else 15
+    if _UPTIME_C["at"] and now - _UPTIME_C["at"] < ttl:
+        return _UPTIME_C["val"]
+    val = ""
+    for path, obj in (
+        ("/?_type=vueData&_tag=home_managreg_lua", "OBJ_DEVINFO_ID"),
+        ("/?_type=vueData&_tag=vue_home_device_data", "OBJ_HOME_BASICINFO_ID"),
+    ):
+        try:
+            g = fetch(path)
+        except Exception:
+            continue
+        arr = g.get(obj) or []
+        if not arr or not isinstance(arr[0], dict):
+            continue
+        it = arr[0]
+        for k in ("UpTime", "RunningTime", "RunTime", "SystemUpTime", "Uptime", "uptime"):
+            if it.get(k) not in (None, ""):
+                val = it.get(k)
+                break
+        if val:
+            break
+    _UPTIME_C.update(at=now, val=val)
+    return val
+
+
 def api_all():
     home = vget("device", "vue_home_device_data")
     env = (home.get("OBJ_GLOBAL_ENV") or [{}])[0]
@@ -1319,7 +1355,7 @@ def api_all():
             "auth": ap.get("11iAuthMode") or ap.get("WPAAuthMode") or "",
             "max": ap.get("MaxUserNum", ""),
             "hidden": ap.get("ESSIDHideEnable") == "1",
-            "hasPwd": bool(p.get("KeyPassphrase")),
+            "hasPwd": bool(p.get("KeyPassphrase") or p.get("PreSharedKey")),
         })
     wifi.sort(key=lambda x: 0 if x["band"] == "2.4G" else 1)
 
@@ -1363,7 +1399,7 @@ def api_all():
             "down": basic.get("WANDownRate", ""),
             "speed": basic.get("WANSpeed", ""),
             "ip": wan.get("IPAddress", ""),
-            "uptime": fmt_dur(wan.get("UpTime")),
+            "uptime": fmt_dur(wan.get("UpTime") or basic.get("UpTime") or _router_uptime()),
             "user": wan.get("UserName", ""),
             "type": wan.get("WANCName", ""),
             "conn": wan.get("ConnType", ""),
@@ -1421,33 +1457,67 @@ def _read_psk(inst, cache_key, use_cache=True):
         raise RuntimeError("NOT_LOGGED")
     g = groups(txt)
     items = g.get("OBJ_WLANPSK_ID") or []
+    # 固件通常用「本次请求携带的 _sessionTOKEN」加密；部分新固件（BE6800 Pro+ 等）
+    # 改为用响应头 x_xsrf_token 轮换后的新令牌加密，两种都试一遍
+    tok_post = S["token"] or tok
+    key_pairs = []
+    for k in (tok, tok_post):
+        if k and (k, k[::-1]) not in key_pairs:
+            key_pairs.append((k, k[::-1]))
 
-    def _valid(raw):
+    def _plain_ok(v):
+        return bool(v) and 8 <= len(v) <= 63 and all(32 <= ord(ch) < 127 for ch in v)
+
+    def _dec(raw):
         if not raw:
             return ""
-        try:
-            v = dec_para(raw, tok, tok[::-1])
-        except Exception:
+        raw = str(raw).strip()
+        if not raw:
             return ""
-        if not v or any(ord(ch) < 32 or ord(ch) > 126 for ch in v):
-            return ""
-        return v
+        for a, b in key_pairs:
+            try:
+                v = dec_para(raw, a, b).strip()
+            except Exception:
+                continue
+            if _plain_ok(v):
+                return v
+        # 明文兜底：只接受不像 base64 密文的串，避免把解不开的密文当密码显示
+        if _plain_ok(raw) and not (len(raw) % 4 == 0 and re.match(r"^[A-Za-z0-9+/=]+$", raw)):
+            return raw
+        return ""
+
+    def _item_pwd(it):
+        # 不同固件密文放在不同字段：老款 KeyPassphrase，新款可能只填 PreSharedKey
+        for f in ("KeyPassphrase", "PreSharedKey"):
+            v = _dec(it.get(f))
+            if v:
+                return v, f
+        return "", ""
 
     # 1) 先按实例名精确匹配（返回里常同时带两个频段）
     hit = [it for it in items
            if inst in (it.get("_InstID"), it.get("_InstID_PSK"), it.get("_InstID_PASS"))]
     if not hit and len(items) == 1:
         hit = items
-    got = [v for v in (_valid(it.get("KeyPassphrase")) for it in hit) if v]
-    if len(got) == 1:
+    got_all = [_item_pwd(it) for it in hit]
+    got = [v for v, f in got_all if v]
+    where = ",".join(sorted({f for v, f in got_all if f}))
+    if len(set(got)) == 1 and got:
         S["wpwd"][cache_key] = got[0]
         return got[0]
 
     # 2) 匹配不到时把返回条目都试一遍：只有「唯一」能解出可打印密码才采用，
     #    多个都能解说明固件没按实例返回，宁可不显示也不能张冠李戴
-    every = [v for v in (_valid(it.get("KeyPassphrase")) for it in items) if v]
-    _slog_pwd("%s hit=%d got=%d every=%d keys=%s" % (
-        inst, len(hit), len(got), len(every),
+    every = []
+    for it in items:
+        v = _item_pwd(it)[0]
+        if v and v not in every:
+            every.append(v)
+    diag = ";".join("%s=%d" % (f, len(str(it.get(f) or "")))
+                    for it in items[:2] for f in ("KeyPassphrase", "PreSharedKey"))
+    _slog_pwd("%s hit=%d got=%d every=%d field=%s tok_changed=%s raw=%s keys=%s" % (
+        inst, len(hit), len(got), len(every), where or "-",
+        "Y" if tok_post != tok else "N", diag,
         ",".join(sorted({k for it in items for k in it.keys()}))[:300]))
     if not hit and len(every) == 1:
         S["wpwd"][cache_key] = every[0]

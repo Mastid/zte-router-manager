@@ -26,7 +26,9 @@ from Crypto.PublicKey import RSA
 
 import compat          # 固件族探测 / 资源解析（多机型适配）
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+# 支持打包版把「可写数据目录」与「只读资源目录」分离；默认两者都是源码目录，原有行为不变
+BASE_DIR = os.environ.get("ZTE_DATA_DIR") or os.path.dirname(os.path.abspath(__file__))
+RES_DIR = os.environ.get("ZTE_RES_DIR") or BASE_DIR
 HOST = os.environ.get("ZTE_HOST", "192.168.5.1")
 PORT = int(os.environ.get("ZTE_PORT", "8900"))
 # ZTE_BIND=0.0.0.0 时手机/PWA 可从局域网访问；此时自动要求访问码保护
@@ -1255,15 +1257,33 @@ def read_wifi_raw():
 
 
 def _read_net():
-    """外网实时计数器：只读一次 home_device_data，给 1 秒轮询用（比 /api/all 轻得多）"""
+    """外网实时计数器：只读一次 home_device_data，给 1 秒轮询用（比 /api/all 轻得多）
+    顺带带上在线设备数（走 5 秒缓存的 clients 原始数据，几乎不增加路由器压力）"""
     home = vget("device", "vue_home_device_data")
     basic = (home.get("OBJ_HOME_BASICINFO_ID") or [{}])[0]
+    count = None
+    wired = 0
+    try:
+        clients = _clients_raw().get("OBJ_CLIENTS_ID") or []
+        count = len(clients)
+        wired = sum(1 for c in clients if "802.11" not in (c.get("InterfaceType") or ""))
+    except Exception:
+        pass
+    if count is None:
+        try:
+            count = int(str(basic.get("AccessDevNum") or "").strip())
+            wired = 0
+        except Exception:
+            count = None
     return {
         "ok": True,
         "status": basic.get("WANStatus", ""),
         "up": basic.get("WANUpRate", ""),
         "down": basic.get("WANDownRate", ""),
         "speed": basic.get("WANSpeed", ""),
+        "count": count,
+        "wired": wired,
+        "wireless": (count - wired) if count is not None else None,
         "ts": int(time.time() * 1000),
     }
 
@@ -1274,6 +1294,42 @@ def api_net():
         return _cached("netlive", 1.0, _read_net)
     except Exception as e:
         return {"ok": False, "error": str(e), "ts": int(time.time() * 1000)}
+
+
+_UPTIME_C = {"at": 0.0, "val": ""}
+
+
+def _router_uptime():
+    """路由器整机运行时长（秒）。
+
+    BE6800 Pro+ 等新固件的 wan 对象里没有 UpTime，整机运行时长在原厂「系统信息」
+    用的 home_managreg_lua → OBJ_DEVINFO_ID[0].UpTime（秒），单独取并做短缓存。
+    """
+    now = time.time()
+    ttl = 60 if _UPTIME_C["val"] else 15
+    if _UPTIME_C["at"] and now - _UPTIME_C["at"] < ttl:
+        return _UPTIME_C["val"]
+    val = ""
+    for path, obj in (
+        ("/?_type=vueData&_tag=home_managreg_lua", "OBJ_DEVINFO_ID"),
+        ("/?_type=vueData&_tag=vue_home_device_data", "OBJ_HOME_BASICINFO_ID"),
+    ):
+        try:
+            g = fetch(path)
+        except Exception:
+            continue
+        arr = g.get(obj) or []
+        if not arr or not isinstance(arr[0], dict):
+            continue
+        it = arr[0]
+        for k in ("UpTime", "RunningTime", "RunTime", "SystemUpTime", "Uptime", "uptime"):
+            if it.get(k) not in (None, ""):
+                val = it.get(k)
+                break
+        if val:
+            break
+    _UPTIME_C.update(at=now, val=val)
+    return val
 
 
 def api_all():
@@ -1299,7 +1355,7 @@ def api_all():
             "auth": ap.get("11iAuthMode") or ap.get("WPAAuthMode") or "",
             "max": ap.get("MaxUserNum", ""),
             "hidden": ap.get("ESSIDHideEnable") == "1",
-            "hasPwd": bool(p.get("KeyPassphrase")),
+            "hasPwd": bool(p.get("KeyPassphrase") or p.get("PreSharedKey")),
         })
     wifi.sort(key=lambda x: 0 if x["band"] == "2.4G" else 1)
 
@@ -1343,7 +1399,7 @@ def api_all():
             "down": basic.get("WANDownRate", ""),
             "speed": basic.get("WANSpeed", ""),
             "ip": wan.get("IPAddress", ""),
-            "uptime": fmt_dur(wan.get("UpTime")),
+            "uptime": fmt_dur(wan.get("UpTime") or basic.get("UpTime") or _router_uptime()),
             "user": wan.get("UserName", ""),
             "type": wan.get("WANCName", ""),
             "conn": wan.get("ConnType", ""),
@@ -1401,33 +1457,67 @@ def _read_psk(inst, cache_key, use_cache=True):
         raise RuntimeError("NOT_LOGGED")
     g = groups(txt)
     items = g.get("OBJ_WLANPSK_ID") or []
+    # 固件通常用「本次请求携带的 _sessionTOKEN」加密；部分新固件（BE6800 Pro+ 等）
+    # 改为用响应头 x_xsrf_token 轮换后的新令牌加密，两种都试一遍
+    tok_post = S["token"] or tok
+    key_pairs = []
+    for k in (tok, tok_post):
+        if k and (k, k[::-1]) not in key_pairs:
+            key_pairs.append((k, k[::-1]))
 
-    def _valid(raw):
+    def _plain_ok(v):
+        return bool(v) and 8 <= len(v) <= 63 and all(32 <= ord(ch) < 127 for ch in v)
+
+    def _dec(raw):
         if not raw:
             return ""
-        try:
-            v = dec_para(raw, tok, tok[::-1])
-        except Exception:
+        raw = str(raw).strip()
+        if not raw:
             return ""
-        if not v or any(ord(ch) < 32 or ord(ch) > 126 for ch in v):
-            return ""
-        return v
+        for a, b in key_pairs:
+            try:
+                v = dec_para(raw, a, b).strip()
+            except Exception:
+                continue
+            if _plain_ok(v):
+                return v
+        # 明文兜底：只接受不像 base64 密文的串，避免把解不开的密文当密码显示
+        if _plain_ok(raw) and not (len(raw) % 4 == 0 and re.match(r"^[A-Za-z0-9+/=]+$", raw)):
+            return raw
+        return ""
+
+    def _item_pwd(it):
+        # 不同固件密文放在不同字段：老款 KeyPassphrase，新款可能只填 PreSharedKey
+        for f in ("KeyPassphrase", "PreSharedKey"):
+            v = _dec(it.get(f))
+            if v:
+                return v, f
+        return "", ""
 
     # 1) 先按实例名精确匹配（返回里常同时带两个频段）
     hit = [it for it in items
            if inst in (it.get("_InstID"), it.get("_InstID_PSK"), it.get("_InstID_PASS"))]
     if not hit and len(items) == 1:
         hit = items
-    got = [v for v in (_valid(it.get("KeyPassphrase")) for it in hit) if v]
-    if len(got) == 1:
+    got_all = [_item_pwd(it) for it in hit]
+    got = [v for v, f in got_all if v]
+    where = ",".join(sorted({f for v, f in got_all if f}))
+    if len(set(got)) == 1 and got:
         S["wpwd"][cache_key] = got[0]
         return got[0]
 
     # 2) 匹配不到时把返回条目都试一遍：只有「唯一」能解出可打印密码才采用，
     #    多个都能解说明固件没按实例返回，宁可不显示也不能张冠李戴
-    every = [v for v in (_valid(it.get("KeyPassphrase")) for it in items) if v]
-    _slog_pwd("%s hit=%d got=%d every=%d keys=%s" % (
-        inst, len(hit), len(got), len(every),
+    every = []
+    for it in items:
+        v = _item_pwd(it)[0]
+        if v and v not in every:
+            every.append(v)
+    diag = ";".join("%s=%d" % (f, len(str(it.get(f) or "")))
+                    for it in items[:2] for f in ("KeyPassphrase", "PreSharedKey"))
+    _slog_pwd("%s hit=%d got=%d every=%d field=%s tok_changed=%s raw=%s keys=%s" % (
+        inst, len(hit), len(got), len(every), where or "-",
+        "Y" if tok_post != tok else "N", diag,
         ",".join(sorted({k for it in items for k in it.keys()}))[:300]))
     if not hit and len(every) == 1:
         S["wpwd"][cache_key] = every[0]
@@ -3179,7 +3269,7 @@ def bind_del(body):
 # 不需要公网 IP、不需要域名、不需要在路由器上开端口。
 
 REMOTE = {"proc": None, "url": None, "err": None, "log": [], "at": 0, "target": None}
-CF_BIN = os.path.join(BASE_DIR, "bin", "cloudflared.exe")
+CF_BIN = os.environ.get("ZTE_CF_BIN") or os.path.join(BASE_DIR, "bin", "cloudflared.exe")
 CF_URL_RE = re.compile(r"https://[a-z0-9][a-z0-9-]*\.trycloudflare\.com")
 
 
@@ -3477,7 +3567,7 @@ class H(BaseHTTPRequestHandler):
         self.wfile.write(b)
 
     def _file(self, name, ctype):
-        p = os.path.join(BASE_DIR, name)
+        p = os.path.join(RES_DIR, name)
         if not os.path.exists(p):
             self._json({"error": "missing " + name}, 404)
             return
@@ -3780,16 +3870,9 @@ def install_cookie(name, value):
 
 
 def adopt_session():
-    """调试用：从环境变量接管一个已登录会话，免去重复输密码。
-
-    注意：ZTE_TOKEN 在对外部署（BIND 非本机）时是访问码（?t= 鉴权用），
-    绝不能当成登录 token，否则面板一启动就误判为已登录、用访问码去请求路由器。
-    本机监听时保留旧的 ZTE_TOKEN  session 用法以兼容调试；
-    部署环境如需预置会话，请用 ZTE_SESSION_TOKEN。"""
+    """调试用：从环境变量接管一个已登录会话，免去重复输密码"""
     sid = os.environ.get("ZTE_SID")
-    tok = os.environ.get("ZTE_SESSION_TOKEN") or (
-        os.environ.get("ZTE_TOKEN") if BIND in ("127.0.0.1", "localhost") else None
-    )
+    tok = os.environ.get("ZTE_TOKEN")
     if sid:
         install_cookie("SID_HTTPS_", sid)
         install_cookie("_TESTCOOKIESUPPORT_HTTPS_", "1")
