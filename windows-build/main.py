@@ -527,9 +527,9 @@ def register_class(name, proc, cursor=IDC_ARROW):
 
 # ---------- 任务栏组件：托盘左侧的胶囊 + 上方弹出详情卡 ----------
 POPUP_HWND = 0
-PILL_H = 34
-PILL_W = 160
-PILL_FONT_H = 15
+PILL_H = 27
+PILL_W = 136
+PILL_FONT_H = 12
 PILL_HOVER = False
 PILL_OPEN = False
 POPUP_S = 1.0
@@ -864,21 +864,22 @@ def _pill_text():
     return "未登录"
 
 
-PILL_FACE = "Segoe UI"
+# Windows 11 任务栏托盘百分比（电池等）用的就是 Segoe UI Variable Small 9pt
+PILL_FACE = "Segoe UI Variable Small"
 
 
 def _pill_face():
-    # 速率数字用系统同款 Segoe UI（中文由 GDI 字体链接自动补雅黑）；中文状态用雅黑
-    return PILL_FACE if WIDGET_INFO.get("logged") else "Microsoft YaHei"
+    # 与系统托盘「72%」同一字体；中文由 GDI 字体链接自动补雅黑
+    return PILL_FACE
 
 
 def _pill_metrics(text, tb_h):
-    # 贴着任务栏的小体量：高度约任务栏六成，常规字重，与系统托盘图标同一调性
-    ph = max(26, min(34, int(round(tb_h * 0.66))))
-    th = max(12, int(round(ph * 0.44)))
-    pad = max(8, int(ph * 0.28))
-    isz = max(13, int(round(ph * 0.50)))
-    gap = max(5, int(ph * 0.18))
+    # 与系统托盘文字同一字号（9pt = 12px）、常规字重、同一行高
+    ph = max(24, min(30, int(round(tb_h * 0.56))))
+    th = 12
+    pad = max(7, int(ph * 0.26))
+    isz = max(12, int(round(ph * 0.46)))
+    gap = max(4, int(ph * 0.16))
     tw = _text_w(text, -th, 400, _pill_face())
     pw = pad + isz + gap + tw + pad
     return ph, th, pw
@@ -1039,12 +1040,12 @@ def _render_pill_bitmap(w, h, txt, logged, hover, open_):
     u32.FillRect(mdc, ctypes.byref(rcf), white)
     g32.DeleteObject(white)
 
-    pad = max(8, int(h * 0.28))
-    isz = max(13, int(round(h * 0.50)))
+    pad = max(7, int(h * 0.26))
+    isz = max(12, int(round(h * 0.46)))
     iy = (h - isz) // 2
     _draw_wifi(mdc, pad, iy, isz, rgb(0, 0, 0), ANTIALIASED_QUALITY)
     th = PILL_FONT_H
-    tx = pad + isz + max(5, int(h * 0.18))
+    tx = pad + isz + max(4, int(h * 0.16))
     ty = (h - th) // 2 - max(0, h // 30)
     _draw_text(mdc, tx, ty, txt, rgb(0, 0, 0), -th, 400, _pill_face(), ANTIALIASED_QUALITY)
     try:
