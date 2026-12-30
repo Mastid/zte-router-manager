@@ -850,8 +850,15 @@ def _compact_rate(v):
 
 def _pill_text():
     if WIDGET_INFO["logged"]:
-        return "↓%s ↑%s" % (_compact_rate(WIDGET_INFO.get("down")),
-                            _compact_rate(WIDGET_INFO.get("up")))
+        s = "↓%s ↑%s" % (_compact_rate(WIDGET_INFO.get("down")),
+                         _compact_rate(WIDGET_INFO.get("up")))
+        cnt = WIDGET_INFO.get("count")
+        if cnt is not None:
+            try:
+                s += " · %d台" % int(cnt)
+            except Exception:
+                pass
+        return s
     if WIDGET_INFO.get("error"):
         return "面板异常"
     return "未登录"
@@ -861,7 +868,7 @@ PILL_FACE = "Segoe UI"
 
 
 def _pill_face():
-    # 速率数字用系统同款 Segoe UI；中文状态用雅黑（GDI 链接也兜底）
+    # 速率数字用系统同款 Segoe UI（中文由 GDI 字体链接自动补雅黑）；中文状态用雅黑
     return PILL_FACE if WIDGET_INFO.get("logged") else "Microsoft YaHei"
 
 
