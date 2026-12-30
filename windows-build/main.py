@@ -866,6 +866,7 @@ def _pill_text():
 
 # Windows 11 任务栏托盘百分比（电池等）用的就是 Segoe UI Variable Small 9pt
 PILL_FACE = "Segoe UI Variable Small"
+PILL_WEIGHT = 700  # 粗体，与用户要求一致
 
 
 def _pill_face():
@@ -880,7 +881,7 @@ def _pill_metrics(text, tb_h):
     pad = max(7, int(ph * 0.26))
     isz = max(12, int(round(ph * 0.46)))
     gap = max(4, int(ph * 0.16))
-    tw = _text_w(text, -th, 400, _pill_face())
+    tw = _text_w(text, -th, PILL_WEIGHT, _pill_face())
     pw = pad + isz + gap + tw + pad
     return ph, th, pw
 
@@ -1047,7 +1048,7 @@ def _render_pill_bitmap(w, h, txt, logged, hover, open_):
     th = PILL_FONT_H
     tx = pad + isz + max(4, int(h * 0.16))
     ty = (h - th) // 2 - max(0, h // 30)
-    _draw_text(mdc, tx, ty, txt, rgb(0, 0, 0), -th, 400, _pill_face(), ANTIALIASED_QUALITY)
+    _draw_text(mdc, tx, ty, txt, rgb(0, 0, 0), -th, PILL_WEIGHT, _pill_face(), ANTIALIASED_QUALITY)
     try:
         g32.GdiFlush()
     except Exception:
