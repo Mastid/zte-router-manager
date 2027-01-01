@@ -439,7 +439,7 @@ sub("""    const { data } = await api('/api/zteplus');
 
 # ---------------- 6. dock 不含 ZTEPlus；资源卡保留打开完整 9099 面板入口 ----------------
 sub('<button class="res-cfg" id="resCfg" type="button" style="display:none">配置 9099 密码</button>',
-    '<button class="res-cfg" id="resCfg" type="button" style="display:none">配置 9099 密码</button><button class="res-cfg" id="btnPlusFull" type="button" style="font-weight:600">打开 ZTEPlus 完整面板 →</button>',
+    '<button class="res-cfg" id="resCfg" type="button" style="display:none">配置 9099 密码</button><button class="res-link" id="btnPlusFull" type="button">打开 ZTEPlus 完整面板 →</button>',
     'res full button')
 
 sub("""$('#resCfg').onclick = askZtePlusPwd;""",
