@@ -864,9 +864,9 @@ def _pill_text():
     return "未登录"
 
 
-# Windows 11 任务栏托盘百分比（电池等）用的就是 Segoe UI Variable Small 9pt
-PILL_FACE = "Segoe UI Variable Small"
-PILL_WEIGHT = 700  # 粗体，与用户要求一致
+# Windows 系统托盘经典字体 Segoe UI 9pt + 粗体（加粗后字形更饱满，与托盘同系）
+PILL_FACE = "Segoe UI"
+PILL_WEIGHT = 700  # 粗体
 
 
 def _pill_face():
