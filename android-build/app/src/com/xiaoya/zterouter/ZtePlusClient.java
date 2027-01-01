@@ -46,6 +46,24 @@ public class ZtePlusClient {
         return password;
     }
 
+    /** 供内嵌 9099 完整面板的 WebView 使用：确保已登录，返回可注入的会话 Cookie */
+    public String cookieForWebView() {
+        synchronized (lock) {
+            try {
+                if (cookie.length() == 0 && password.length() > 0) {
+                    if (!"ok".equals(login())) return "";
+                }
+                return cookie;
+            } catch (Throwable t) {
+                return "";
+            }
+        }
+    }
+
+    public static String baseUrl() {
+        return BASE;
+    }
+
     /** 返回给 WebView 的 JSON 字符串，永不抛异常。 */
     public String json() {
         synchronized (lock) {
@@ -180,7 +198,9 @@ public class ZtePlusClient {
             if (r.code == 200) {
                 JSONObject j = optJson(r.text);
                 if (j != null && j.has("csrf_token")) csrf = j.optString("csrf_token");
-                JSONObject st = get("/api/v1/auth/state");
+                // 这里不能再走带 401 重登的 get()，否则 state 返回 401 时 login/get 互相递归
+                Reply sr = request("GET", "/api/v1/auth/state", null, true, false);
+                JSONObject st = sr.code == 200 ? optJson(sr.text) : null;
                 if (st != null && st.optBoolean("authenticated")) {
                     if (st.has("csrf_token")) csrf = st.optString("csrf_token");
                     return "ok";

@@ -23,6 +23,11 @@ zte-router-lab/*.keep-*
 zte-router-lab/*.before-*
 android-build/*.before-*
 android-build/diag/*.class
+android-build/diag/check*.js
+android-build/diag/html_216_217.diff
+android-build/diag/v216/
+android-build/diag/v217/
+android-build/diag/zteplus/
 
 # --- 测试输出 ---
 android-build/diag/node_modules/

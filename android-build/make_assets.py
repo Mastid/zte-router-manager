@@ -77,6 +77,7 @@ async function api(path, opts) {
     else if (path.indexOf('/api/adminpwd') === 0) raw = await zcall('adminpwd', o.body || '{}');
     else if (path === '/api/zteplus') raw = await zcall('zteplus');
     else if (path === '/api/zteplusPwd') raw = await zcall('zteplusPwd', o.body || '{}');
+    else if (path === '/api/zteplusOpen') raw = await zcall('zteplusOpen');
     else if (path.indexOf('/api/port') === 0) {
       let nm = '';
       (path.split('?')[1] || '').split('&').forEach(function (kv) {
@@ -410,6 +411,57 @@ _i = html.rfind("</script>")
 assert _i > 0, "没找到页尾 </script>"
 html = html[: _i] + TAIL_CODE + html[_i:]
 n_edit += 1
+
+# ---------------- 5. 区分管理员密码 / Wi-Fi 密码 / 9099 面板密码 ----------------
+sub('<p class="tip">密码只发给你家里的路由器，不经过任何服务器。<br>登录会自动接管管理会话，其他设备上已登录的管理页会被下线。</p>',
+    '<p class="tip">这里填<strong>路由器管理员密码</strong>（路由器背面标签），不是 Wi-Fi 密码，也不是 9099 面板密码。<br>密码只发给你家里的路由器，不经过任何服务器。<br>登录会自动接管管理会话，其他设备上已登录的管理页会被下线。</p>',
+    'login pwd distinguish')
+sub('<button class="res-cfg" id="resCfg" type="button">配置 9099 密码</button>',
+    '<button class="res-cfg" id="resCfg" type="button">配置 9099 面板密码（非路由器密码）</button>',
+    'resCfg distinguish')
+sub("window.prompt('请输入 ZTEPlus（192.168.5.1:9099）面板密码：', '')",
+    "window.prompt('请输入 ZTEPlus（192.168.5.1:9099）面板密码，\\n注意：这不是登录路由器后台的管理员密码：', '')",
+    '9099 prompt distinguish')
+
+# ---------------- 6. 内嵌 ZTEPlus 9099 完整面板（全部功能） ----------------
+sub("""    </button>
+  </nav>""",
+    """    </button>
+    <button id="btnPlusDock" type="button">
+      <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 20h8"/><path d="M7 11.5l3-3 2.5 2.5 4.5-5"/></svg>
+      <span>ZTEPlus</span>
+    </button>
+  </nav>""",
+    'dock zteplus button')
+
+sub("""document.querySelectorAll('.dock button').forEach((b) => {
+  b.onclick = (ev) => {
+    dockRipple(b, ev);
+    go(b.dataset.tab);
+  };
+});""",
+    """document.querySelectorAll('.dock button').forEach((b) => {
+  if (b.id === 'btnPlusDock') return;
+  b.onclick = (ev) => {
+    dockRipple(b, ev);
+    go(b.dataset.tab);
+  };
+});
+const btnPlusDock = document.getElementById('btnPlusDock');
+if (btnPlusDock) btnPlusDock.onclick = (ev) => {
+  dockRipple(btnPlusDock, ev);
+  zcall('zteplusOpen');
+};""",
+    'dock zteplus bind')
+
+sub('<button class="res-cfg" id="resCfg" type="button">配置 9099 面板密码（非路由器密码）</button>',
+    '<button class="res-cfg" id="resCfg" type="button">配置 9099 面板密码（非路由器密码）</button><button class="res-cfg" id="btnPlusFull" type="button" style="margin-left:8px;font-weight:600">打开 ZTEPlus 完整面板 →</button>',
+    'res full button')
+
+sub("""$('#resCfg').onclick = askZtePlusPwd;""",
+    """$('#resCfg').onclick = askZtePlusPwd;
+$('#btnPlusFull').onclick = () => zcall('zteplusOpen');""",
+    'res full bind')
 
 os.makedirs(os.path.dirname(DST), exist_ok=True)
 io.open(DST, "w", encoding="utf-8", newline="\n").write(html)
