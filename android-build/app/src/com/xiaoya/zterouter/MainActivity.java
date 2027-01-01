@@ -8,17 +8,14 @@ import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.content.pm.PackageInfo;
-import android.content.pm.PackageManager;
-import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.text.InputType;
+import android.graphics.drawable.GradientDrawable;
 import android.util.Base64;
 import android.view.Gravity;
-import android.view.KeyEvent;
 import android.view.View;
 import android.webkit.CookieManager;
 import android.webkit.DownloadListener;
@@ -31,10 +28,12 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
-import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.ImageButton;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -52,6 +51,11 @@ public class MainActivity extends Activity {
 
     private WebView web;
     private LinearLayout top;
+    private View divider;
+    private ProgressBar prog;
+    private TextView titleView, subView;
+    private final java.util.List<GradientDrawable> chips = new java.util.ArrayList<GradientDrawable>();
+    private final java.util.List<ImageButton> iconBtns = new java.util.ArrayList<ImageButton>();
     private ZtePlusClient plus;
     private SharedPreferences prefs;
     private ValueCallback<Uri[]> filePathCallback;
@@ -63,30 +67,62 @@ public class MainActivity extends Activity {
         prefs = getSharedPreferences("zteplus", MODE_PRIVATE);
         plus = new ZtePlusClient(unpack(prefs.getString("pwd", "")));
 
-        FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(0xFFF4F6FA);
+        LinearLayout column = new LinearLayout(this);
+        column.setOrientation(LinearLayout.VERTICAL);
+        column.setBackgroundColor(0xFFF4F6FA);
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.VERTICAL);
 
         top = new LinearLayout(this);
         top.setOrientation(LinearLayout.HORIZONTAL);
         top.setGravity(Gravity.CENTER_VERTICAL);
-        top.setBackgroundColor(0xFF1573D8);
-        top.setPadding(dp(6), 0, dp(6), 0);
-        root.addView(top, new FrameLayout.LayoutParams(-1, dp(48)));
+        top.setPadding(dp(10), 0, dp(8), 0);
+        header.addView(top, new LinearLayout.LayoutParams(-1, dp(52)));
 
-        TextView title = new TextView(this);
-        title.setText("ZTEPlus · 9099");
-        title.setTextColor(0xFFFFFFFF);
-        title.setTextSize(15);
-        title.setTypeface(null, android.graphics.Typeface.BOLD);
-        top.addView(title, new LinearLayout.LayoutParams(0, -1, 1f));
+        divider = new View(this);
+        header.addView(divider, new LinearLayout.LayoutParams(-1, dp(1)));
 
-        addBarBtn("刷新", new View.OnClickListener() {
+        prog = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        prog.setMax(100);
+        prog.setProgress(0);
+        prog.setVisibility(View.GONE);
+        header.addView(prog, new LinearLayout.LayoutParams(-1, dp(2)));
+        column.addView(header, new LinearLayout.LayoutParams(-1, -2));
+
+        // 绿色圆角品牌徽章，呼应 9099 登录页的绿色 Home 图标
+        GradientDrawable badgeBg = new GradientDrawable();
+        badgeBg.setShape(GradientDrawable.RECTANGLE);
+        badgeBg.setCornerRadius(dp(9));
+        badgeBg.setColor(0xFF10B981);
+        FrameLayout badge = new FrameLayout(this);
+        badge.setBackground(badgeBg);
+        ImageView logo = new ImageView(this);
+        logo.setImageResource(R.drawable.ic_brand);
+        badge.addView(logo, new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER));
+        top.addView(badge, new LinearLayout.LayoutParams(dp(32), dp(32)));
+
+        LinearLayout txt = new LinearLayout(this);
+        txt.setOrientation(LinearLayout.VERTICAL);
+        txt.setPadding(dp(10), 0, 0, 0);
+        titleView = new TextView(this);
+        titleView.setText("ZTEPlus");
+        titleView.setTextSize(14.5f);
+        titleView.setTypeface(null, android.graphics.Typeface.BOLD);
+        txt.addView(titleView, new LinearLayout.LayoutParams(-2, -2));
+        subView = new TextView(this);
+        subView.setText("192.168.5.1:9099");
+        subView.setTextSize(10.5f);
+        txt.addView(subView, new LinearLayout.LayoutParams(-2, -2));
+        top.addView(txt, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        addIconBtn(R.drawable.ic_refresh, new View.OnClickListener() {
             public void onClick(View v) { load9099(); }
         });
-        addBarBtn("密码", new View.OnClickListener() {
+        addIconBtn(R.drawable.ic_key, new View.OnClickListener() {
             public void onClick(View v) { askPwd(); }
         });
-        addBarBtn("浏览器", new View.OnClickListener() {
+        addIconBtn(R.drawable.ic_open, new View.OnClickListener() {
             public void onClick(View v) { openExternal(BASE + "/"); }
         });
 
@@ -177,27 +213,71 @@ public class MainActivity extends Activity {
             }
         });
 
-        root.addView(web, new FrameLayout.LayoutParams(-1, -1));
-        setContentView(root);
+        column.addView(web, new LinearLayout.LayoutParams(-1, 0, 1f));
+        setContentView(column);
+        styleTop();
 
         load9099();
+    }
+
+    /** 顶栏跟随 9099 的浅色卡片 + 品牌绿设计语言，深色模式自动切深灰 */
+    private void styleTop() {
+        boolean dark = isNight();
+        int bg = dark ? 0xFF171D26 : 0xFFFFFF;
+        int line = dark ? 0xFF28323F : 0xFFE8ECF1;
+        int tint = dark ? 0xFFD6DEE8 : 0xFF4B5563;
+        int chip = dark ? 0xFF26303D : 0xFFF1F4F8;
+        int title = dark ? 0xFFF3F6FA : 0xFF111827;
+        int sub = dark ? 0xFF8C99AA : 0xFF8A94A6;
+        top.setBackgroundColor(bg);
+        divider.setBackgroundColor(line);
+        titleView.setTextColor(title);
+        subView.setTextColor(sub);
+        for (int i = 0; i < chips.size(); i++) {
+            chips.get(i).setColor(chip);
+            iconBtns.get(i).getDrawable().mutate().setColorFilter(tint, android.graphics.PorterDuff.Mode.SRC_IN);
+        }
+        prog.getProgressDrawable().setColorFilter(0xFF10B981, android.graphics.PorterDuff.Mode.SRC_IN);
+        if (web != null) web.setBackgroundColor(dark ? 0xFF0C1219 : 0xFFF4F6FA);
+        if (Build.VERSION.SDK_INT >= 23) {
+            getWindow().setStatusBarColor(bg);
+            getWindow().getDecorView().setSystemUiVisibility(
+                    dark ? 0 : View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
+        }
+    }
+
+    private boolean isNight() {
+        int mode = getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
+        return mode == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+    }
+
+    @Override
+    public void onConfigurationChanged(android.content.res.Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        styleTop();
     }
 
     private int dp(int v) {
         return (int) (v * getResources().getDisplayMetrics().density + 0.5f);
     }
 
-    private void addBarBtn(String text, View.OnClickListener click) {
-        Button b = new Button(this);
-        b.setText(text);
-        b.setTextColor(0xFFFFFFFF);
-        b.setTextSize(12.5f);
-        b.setBackgroundColor(0x00000000);
-        b.setPadding(dp(8), dp(6), dp(8), dp(6));
-        b.setMinWidth(0);
-        b.setMinimumWidth(0);
+    private void addIconBtn(int icon, View.OnClickListener click) {
+        ImageButton b = new ImageButton(this);
+        b.setImageResource(icon);
+        b.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        b.setPadding(dp(8), dp(8), dp(8), dp(8));
+        GradientDrawable chip = new GradientDrawable();
+        chip.setShape(GradientDrawable.OVAL);
+        chip.setColor(isNight() ? 0xFF26303D : 0xFFF1F4F8);
+        chips.add(chip);
+        b.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(isNight() ? 0x33FFFFFF : 0x1A1F2937),
+                chip, null));
         b.setOnClickListener(click);
-        top.addView(b);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(34), dp(34));
+        lp.leftMargin = iconBtns.isEmpty() ? dp(4) : dp(6);
+        iconBtns.add(b);
+        top.addView(b, lp);
     }
 
     /** 保存的 9099 密码先登录拿会话 Cookie 注入 WebView；没密码就直接显示 9099 登录页 */
@@ -394,6 +474,12 @@ public class MainActivity extends Activity {
     }
 
     private class Chrome extends WebChromeClient {
+
+        @Override
+        public void onProgressChanged(WebView v, int newProgress) {
+            prog.setProgress(newProgress);
+            prog.setVisibility(newProgress >= 100 ? View.GONE : View.VISIBLE);
+        }
 
         @Override
         public boolean onJsAlert(WebView v, String url, String message, final JsResult r) {

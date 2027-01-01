@@ -8,6 +8,7 @@ android-build/*.apk
 android-build/*.apk.idsig
 android-build/*.apk.idsig
 android-build/debug.keystore
+android-build/zteplus.keystore
 android-build/test-result.txt
 android-build/sources.txt
 android-build/classes.txt
@@ -24,6 +25,7 @@ zte-router-lab/*.before-*
 android-build/*.before-*
 android-build/diag/*.class
 android-build/diag/check*.js
+android-build/diag/preview*.js
 android-build/diag/html_216_217.diff
 android-build/diag/v216/
 android-build/diag/v217/
