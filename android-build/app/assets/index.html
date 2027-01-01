@@ -1193,7 +1193,7 @@
   .hstats span{display:block;font-size:11px;color:var(--faint);margin-bottom:5px}
   .hstats b{font-size:13px;font-weight:500;color:var(--text);white-space:nowrap}
   /* 系统资源（9099 ZTEPlus：CPU / 运行内存 / 可用存储） */
-  .res-card{padding:14px 16px}
+  .res-card{padding:14px 16px;max-width:760px;width:100%;margin:0 auto 18px}
   .res-card .card-h{margin-bottom:12px}
   .res-cfg{background:none;border:none;color:var(--brand);font:inherit;font-size:11.5px;cursor:pointer;padding:2px 4px}
   .res-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
@@ -1237,6 +1237,7 @@
     .dock button.on svg{transform:none}
     .dock button:hover{background:rgba(255,255,255,.13);color:#fff}
     .page > .topo,.page > .wifi-hero,.page > .hstats,.page > #resCard{grid-column:1/-1}
+    .page > #resCard{margin:0 auto}
     .topo{padding:8px 6px 22px}
     .hstats{margin-top:2px}
   }
@@ -1409,21 +1410,10 @@
       </div>
     </section>
 
-    <!-- Wi-Fi 快捷卡片：名称 / 密码 / 二维码 -->
-    <section class="wifi-hero" id="homeWifi">
-      <div class="wh-head">
-        <svg class="wh-ico" viewBox="0 0 24 24"><path d="M2.6 8.6a15 15 0 0 1 18.8 0"/><path d="M5.8 12.2a10 10 0 0 1 12.4 0"/><path d="M9 15.8a5 5 0 0 1 6 0"/><circle cx="12" cy="18.6" r="1.2" fill="currentColor" stroke="none"/></svg>
-        <div class="wh-band" id="whBand">5GHz</div>
-        <div class="wh-tabs" id="whTabs"></div>
-      </div>
-      <div class="wh-row"><span class="wh-k">Wi-Fi 名称</span><span class="wh-v" id="whSsid">—</span></div>
-      <div class="wh-row"><span class="wh-k">Wi-Fi 密码</span><span class="wh-v num" id="whPwd">••••••••••</span>
-        <button class="wh-eye" id="whEye" type="button" title="显示/隐藏密码">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M2.2 12S5.8 5.6 12 5.6 21.8 12 21.8 12 18.2 18.4 12 18.4 2.2 12 2.2 12z"/><circle cx="12" cy="12" r="3"/></svg>
-        </button>
-      </div>
-      <canvas id="whQr" width="132" height="132"></canvas>
-      <div class="wh-cap" id="whCap">扫描二维码快速加入</div>
+    <!-- 系统资源：CPU 负载 / 运行内存 / 可用存储，读取自 9099 ZTEPlus -->
+    <section class="card res-card" id="resCard">
+      <div class="card-h"><h2>系统资源</h2><button class="res-cfg" id="resCfg" type="button" style="display:none">配置 9099 密码</button><button class="res-cfg" id="btnPlusFull" type="button" style="font-weight:600">打开 ZTEPlus 完整面板 →</button></div>
+      <div id="resBody" class="res-tip">读取中…</div>
     </section>
 
     <section class="card legacy-home">
@@ -1503,11 +1493,6 @@
       <div><span>设备序列号</span><b id="hsSn" class="num">—</b></div>
     </section>
 
-    <!-- 系统资源：CPU 负载 / 运行内存 / 可用存储，读取自 9099 ZTEPlus -->
-    <section class="card res-card" id="resCard">
-      <div class="card-h"><h2>系统资源</h2><button class="res-cfg" id="resCfg" type="button" style="display:none">配置 9099 密码</button><button class="res-cfg" id="btnPlusFull" type="button" style="font-weight:600">打开 ZTEPlus 完整面板 →</button></div>
-      <div id="resBody" class="res-tip">读取中…</div>
-    </section>
   </div>
 
   <!-- Wi-Fi -->
@@ -3594,6 +3579,7 @@ function homeEscWifi(x) {
 }
 
 function whFetchPwd(band) {
+  if (!document.getElementById('homeWifi')) return;
   const w = ((LAST && LAST.wifi) || []).find((x) => x.band === band);
   if (!w || !w.on || !w.hasPwd) return;
   if (WH_FETCHING[band] || WH_PWD[band] !== undefined) return;
@@ -3610,6 +3596,7 @@ function whFetchPwd(band) {
 }
 
 function renderHomeWifi() {
+  if (!document.getElementById('homeWifi')) return;
   const list = (LAST && LAST.wifi) || [];
   if (list.length && !list.some((w) => w.band === WH_BAND)) WH_BAND = list[0].band;
   const tabs = document.getElementById('whTabs');
