@@ -226,10 +226,15 @@ def _wan_info():
     txt = _f("_raw_get", "/?_type=vueData&_tag=vue_internet_data&_=%d" % _now_ms())
     cand = _items_with(txt, ["ConnStatus"]) or _items_with(txt, ["IPAddress"]) or [{}]
     it = cand[0]
+    try:
+        access = _f("_wan_access", it, {})
+    except Exception:
+        access = {"mode": "", "label": ""}
     return {"ip": (it.get("IPAddress") or "").strip(),
             "gw": (it.get("GateWay") or "").strip(),
             "conn": (it.get("ConnType") or "").strip(),
-            "dns": (it.get("DNS1") or "").strip()}
+            "dns": (it.get("DNS1") or "").strip(),
+            "access": access}
 
 
 def api_ont(body=None):

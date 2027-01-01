@@ -1339,13 +1339,49 @@ def _router_uptime():
     return val
 
 
+def _wan_access(wan, net=None):
+    """自动识别 WAN 接入方式：宽带拨号（PPPoE）/ DHCP 自动获取 / 静态 IP / 桥接。
+
+    口径对齐固件 vue_internet_data：
+      * OBJ_ETHWANCPPP_ID → PPPoE 拨号（WANCName / TransType = PPPoE，带 UserName）
+      * OBJ_ETHWANCIP_ID  → IP 接入（DHCP 自动获取或静态 IP）
+      * OBJ_ETHWANCBRIDGE_ID → 桥接模式
+    WANCName 与官方 Internet_WANInfo_lua 页面显示的联网方式同源。
+    """
+    net = net or {}
+    wan = wan or {}
+    raw = " ".join(str(wan.get(k) or "") for k in (
+        "WANCName", "TransType", "Addressingtype", "IPAcquireMode",
+        "WanMode", "WANC_TYPE", "AccessMode", "WanAccessType", "Name"))
+    up = raw.upper()
+    has_ppp = bool(net.get("OBJ_ETHWANCPPP_ID")) or bool(wan.get("UserName"))
+    has_ip = bool(net.get("OBJ_ETHWANCIP_ID"))
+    has_bridge = bool(net.get("OBJ_ETHWANCBRIDGE_ID"))
+    if "PPPOE" in up or "PPTP" in up or "L2TP" in up or (has_ppp and not has_ip):
+        return {"mode": "pppoe", "label": "宽带拨号（PPPoE）"}
+    if has_bridge or "BRIDGE" in up or "桥接" in raw:
+        return {"mode": "bridge", "label": "桥接模式"}
+    if "STATIC" in up or "静态" in raw:
+        return {"mode": "static", "label": "静态 IP"}
+    if "DHCP" in up or "AUTO" in up or "DYNAMIC" in up or has_ip or "自动" in raw:
+        return {"mode": "dhcp", "label": "DHCP 自动获取"}
+    if has_ppp:
+        return {"mode": "pppoe", "label": "宽带拨号（PPPoE）"}
+    return {"mode": "", "label": ""}
+
+
 def api_all():
     home = vget("device", "vue_home_device_data")
     env = (home.get("OBJ_GLOBAL_ENV") or [{}])[0]
     basic = (home.get("OBJ_HOME_BASICINFO_ID") or [{}])[0]
 
     net = vget("wan", "vue_internet_data")
-    wan = (net.get("OBJ_ETHWANCPPP_ID") or [{}])[0]
+    # DHCP/静态 IP 模式下固件不出 OBJ_ETHWANCPPP_ID，要退回 IP/桥接表才读得到 WAN 参数
+    wan_rows = (net.get("OBJ_ETHWANCPPP_ID")
+                or net.get("OBJ_ETHWANCIP_ID")
+                or net.get("OBJ_ETHWANCBRIDGE_ID")
+                or [])
+    wan = (wan_rows or [{}])[0]
 
     wifi_raw = read_wifi_raw()
     psk = {x.get("_InstID_PSK", ""): x for x in wifi_raw.get("OBJ_WLANPSK_ID", [])}
@@ -1410,6 +1446,7 @@ def api_all():
             "user": wan.get("UserName", ""),
             "type": wan.get("WANCName", ""),
             "conn": wan.get("ConnType", ""),
+            "access": _wan_access(wan, net),
             "gw": (wan.get("DefaultGateway") or wan.get("Gateway")
                    or basic.get("DefaultGateway") or ""),
             "dns": (wan.get("DNSServers") or wan.get("DNSServer")
@@ -1744,10 +1781,10 @@ def _log_raw(tag, txt):
         pass
 
 
-def _raw_get(path):
+def _raw_get(path, timeout=12):
     """取原始响应文本（fetch 只返回解析后的分组，这里需要原文兜底排查）"""
     ensure()
-    st, txt = req(path)
+    st, txt = req(path, timeout=timeout)
     if st == 404:
         # 404 只表示这个 tag 不存在；这台固件的 404 页正文带 SessionTimeout，
         # 早先按 _dead() 处理会把会话误判掉线、把后续请求全带死
@@ -1756,7 +1793,7 @@ def _raw_get(path):
     if st != 200 or _dead(txt):
         S["logged"] = False
         if _relogin():
-            st, txt = req(path)
+            st, txt = req(path, timeout=timeout)
             if st == 404:
                 _slog("404", path)
                 return ""
@@ -2007,7 +2044,7 @@ def read_ports():
     name = 机身丝印名（已按 PORT_SWAP 校正），fw = 固件里的别名（LAN1/LAN2/LAN3），
     if = 接口名（eth1..eth3），设备归属就按 if 精确匹配。
     """
-    st, txt = req(ports_path(), timeout=6)
+    st, txt = req(ports_path(), timeout=4)
     if st != 200:
         raise RuntimeError("网口状态接口返回 HTTP %s" % st)
     try:
@@ -3621,9 +3658,53 @@ import lanwan
 lanwan.bind(globals())
 
 
+PORT_LIVE = {"at": 0.0, "data": None, "busy": False, "lock": threading.RLock()}
+
+
+def _port_live_refresh():
+    try:
+        v = lanwan.api_ports()
+        with PORT_LIVE["lock"]:
+            PORT_LIVE["data"] = v
+            PORT_LIVE["at"] = time.time()
+    except Exception as e:
+        with PORT_LIVE["lock"]:
+            PORT_LIVE["at"] = time.time() - 1.2   # 失败后允许快速重试，但保留上一帧
+            if PORT_LIVE["data"] is None:
+                PORT_LIVE["data"] = {
+                    "ok": False, "error": str(e), "ports": [],
+                    "wired": {"online": 0, "total": 0},
+                }
+    finally:
+        with PORT_LIVE["lock"]:
+            PORT_LIVE["busy"] = False
+
+
 def api_port_status():
-    # 前端 2 秒轮询：服务端做 1 秒合并缓存，多端同时刷也只打一次路由器
-    return _cached("portslive", 1.0, lanwan.api_ports)
+    """网口实况：先秒回上一帧，后台单飞刷新；2.2s 轮询不再把慢路由器打爆"""
+    now = time.time()
+    with PORT_LIVE["lock"]:
+        data = PORT_LIVE["data"]
+        fresh = data is not None and now - PORT_LIVE["at"] < 2.2
+        busy = PORT_LIVE["busy"]
+        if not fresh and not busy:
+            PORT_LIVE["busy"] = True
+            start = True
+        else:
+            start = False
+    if start:
+        if data is None:
+            _port_live_refresh()
+            with PORT_LIVE["lock"]:
+                return PORT_LIVE["data"]
+        threading.Thread(target=_port_live_refresh, daemon=True).start()
+    elif data is None and busy:
+        for _ in range(40):
+            time.sleep(0.05)
+            with PORT_LIVE["lock"]:
+                if PORT_LIVE["data"] is not None:
+                    return PORT_LIVE["data"]
+    return data
 
 
 def api_ports_raw():

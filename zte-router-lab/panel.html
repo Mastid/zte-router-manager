@@ -268,10 +268,12 @@
   .spark-legend b:before{content:"";width:10px;height:2px;border-radius:2px;background:rgba(255,255,255,.95)}
   .spark-legend b.up:before{background:rgba(255,255,255,.45)}
   .spark-legend em{margin-left:auto;font-style:normal;letter-spacing:.2px}
-  .hero-foot{display:flex;gap:20px;border-top:1px solid rgba(255,255,255,.18);padding-top:10px}
+  .hero-foot{display:flex;gap:10px;border-top:1px solid rgba(255,255,255,.18);padding-top:10px}
   .hero-foot div{min-width:0;flex:1}
   .hero-foot span{display:block;font-size:10.5px;color:rgba(255,255,255,.62);margin-bottom:1px}
-  .hero-foot b{display:block;font-size:12.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .hero-foot b{display:block;font-size:11.5px;font-weight:600;line-height:1.25;
+    white-space:normal;overflow-wrap:anywhere}
+  .hero-foot b.num{font-size:12.5px;white-space:nowrap}
 
   /* ---------- 卡片 ---------- */
   .card{
@@ -1197,20 +1199,22 @@
   .res-link:active{transform:none}
   .res-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
   .res-item{background:var(--soft);border:1px solid var(--line);border-radius:12px;padding:12px 14px;
-    min-width:0;box-shadow:inset 0 1px 0 var(--ghi)}
+    min-width:0;overflow:hidden;box-shadow:inset 0 1px 0 var(--ghi)}
   .res-item.res-cpu{grid-column:1/-1;
     background:linear-gradient(125deg,var(--brand-soft) 0%,var(--soft) 70%);
     border-color:rgba(11,99,197,.16)}
-  .res-top,.res-hd{display:flex;align-items:center;gap:8px;min-width:0}
+  .res-top,.res-hd{display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap;row-gap:5px}
   .res-ico{width:26px;height:26px;border-radius:8px;background:rgba(11,99,197,.10);
     color:var(--brand);display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto}
   .res-ico svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.8;
     stroke-linecap:round;stroke-linejoin:round}
-  .res-name{font-size:12px;font-weight:650;color:var(--text);white-space:nowrap}
+  .res-name{font-size:12px;font-weight:650;color:var(--text);white-space:nowrap;
+    min-width:0;flex:0 1 auto;overflow:hidden;text-overflow:ellipsis}
   .res-sub{font-size:10.5px;color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .res-big{margin-left:auto;font-size:22px;font-weight:750;color:var(--brand);
     letter-spacing:-.4px;line-height:1;white-space:nowrap}
-  .res-val{margin-left:auto;font-size:15px;font-weight:720;color:var(--text);white-space:nowrap}
+  .res-val{margin-left:auto;font-size:15px;font-weight:720;color:var(--text);white-space:nowrap;
+    flex:0 0 auto;max-width:100%;overflow:hidden;text-overflow:ellipsis}
   .res-val.res-avail{color:var(--brand)}
   .res-bar{height:6px;border-radius:4px;background:var(--line);overflow:hidden;margin:10px 0 0}
   .res-item.res-cpu .res-bar{height:7px;margin-top:11px}
@@ -1290,6 +1294,10 @@
     .hstats > div{padding:9px 11px}
     .hstats b{font-size:12px}
     .res-grid{gap:9px}
+    .rt-sys .res-item{padding:9px 10px}
+    .res-hd .res-val{flex:1 0 100%;margin-left:0;font-size:18px;line-height:1.05}
+    .res-item .res-bar{margin-top:7px}
+    .res-meta{gap:3px 8px}
   }
 
 
@@ -2897,7 +2905,10 @@ function stopNetLive() {
   if (NET_TIMER) { clearInterval(NET_TIMER); NET_TIMER = null; }
 }
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && typeof TAB !== 'undefined' && TAB === 'home') netTick();
+  if (!document.hidden && typeof TAB !== 'undefined' && (TAB === 'home' || TAB === 'set')) {
+    netTick();
+    if (typeof loadPortLive === 'function') loadPortLive(true);
+  }
 });
 
 // ---------- 网口状态 ----------
@@ -3553,8 +3564,13 @@ function render(d) {
 
   applyWan(d.wan);          // 状态角标 + 上下行速率 + 曲线打点（与实时轮询共用一条路径）
   $('#wanIp').textContent = d.wan.ip || '—';
-  $('#wanType').textContent = d.wan.type || '—';
-  $('#wanUser').textContent = d.wan.user || '—';
+  const wAcc = d.wan.access || {};
+  $('#wanType').textContent = wAcc.label || d.wan.type || '—';
+  $('#wanUser').textContent = wAcc.mode === 'pppoe' ? (d.wan.user || '—')
+    : wAcc.mode === 'dhcp' ? 'DHCP 自动获取，无需拨号'
+    : wAcc.mode === 'static' ? '静态 IP，无需拨号'
+    : wAcc.mode === 'bridge' ? '桥接模式，由下游设备拨号'
+    : (d.wan.user || '—');
   $('#wanUptime').textContent = d.wan.uptime;
   $('#wanSpeed').textContent = d.wan.speed ? d.wan.speed + ' Mbps' : '—';
   $('#lanIp').textContent = d.dev.ip;
@@ -3757,17 +3773,33 @@ function renderPortLive(d) {
     + ' · 2 秒自动刷新。带「最高」的速率是口的标称上限（这台固件不提供 LAN 口协商速率），WAN 显示的是实际协商值。只插一头网线会显示「未接设备」。';
 }
 
+let PL_BUSY = false, PL_LAST = null;
 async function loadPortLive(silent) {
+  if (PL_BUSY) return;      // 上一帧没回来就不叠加请求，避免慢路由器上排队越积越多
+  PL_BUSY = true;
+  const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const to = setTimeout(() => ctl && ctl.abort(), 9000);
   try {
-    const r = await api('/api/ports');
+    const r = await api('/api/ports', ctl ? { signal: ctl.signal } : undefined);
     if (r.status === 401 || (r.data && r.data.logged === false)) {
-      if (!silent && (await handleDrop(r.data))) return loadPortLive(silent);
+      let relogin = false;
+      if (!silent && (await handleDrop(r.data))) relogin = true;
+      if (relogin) { setTimeout(() => loadPortLive(silent), 0); return; }
       if (r.data && r.data.logged === false) return;
     }
-    if (r.data && r.data.ok) renderPortLive(r.data);
-    else if (!silent) $('#plList').innerHTML = `<div class="empty">${esc((r.data && r.data.error) || '读取失败')}</div>`;
+    if (r.data && r.data.ok) {
+      PL_LAST = r.data;
+      renderPortLive(r.data);
+    } else if (!silent && !PL_LAST) {
+      $('#plList').innerHTML = `<div class="empty">${esc((r.data && r.data.error) || '读取失败')}</div>`;
+    }
   } catch (e) {
-    if (!silent) $('#plList').innerHTML = `<div class="empty">读取失败：${esc(e && e.message ? e.message : e)}</div>`;
+    if (!silent && !PL_LAST) {
+      $('#plList').innerHTML = `<div class="empty">读取失败：${esc(e && e.message ? e.message : e)}</div>`;
+    }
+  } finally {
+    clearTimeout(to);
+    PL_BUSY = false;
   }
 }
 
@@ -3775,9 +3807,9 @@ function startPortLive() {
   stopPortLive();
   loadPortLive(true);   // 立刻来一帧，别等第一个间隔
   PL_TIMER = setInterval(() => {
-    if (document.hidden || TAB !== 'home') return;
+    if (document.hidden || (TAB !== 'home' && TAB !== 'set')) return;
     loadPortLive(true);
-  }, 2000);
+  }, 2200);
 }
 function stopPortLive() {
   if (PL_TIMER) { clearInterval(PL_TIMER); PL_TIMER = null; }
@@ -4511,9 +4543,11 @@ function go(tab) {
   }
   if (tab === 'set') {
     loadLan(); loadSysInfo(); loadRemote(); loadDualWan(); loadCompat();
-    loadPortLive(); startPortLive();                  // 网口实况（系统页 · 端口与连接）
+  }
+  if (tab === 'home' || tab === 'set') {
+    loadPortLive(); startPortLive();                  // 概览与系统页都要刷新网口实况
   } else {
-    stopPortLive();                                   // 离开系统页就别轮询网口了
+    stopPortLive();                                   // 离开概览与系统页就停
   }
 
   // 远程访问开关（绑一次即可）
@@ -5890,7 +5924,7 @@ async function loadOnt(manual) {
   } else {
     tag.textContent = bridge ? '桥接模式' : (d.mode === 'route' ? '路由模式' : '—');
     name.textContent = bridge ? '光猫管理页进不去，这是正常的' : '光猫管理页没响应';
-    desc.textContent = (w.conn ? '拨号 ' + w.conn : '没读到拨号方式')
+    desc.textContent = ((w.access && w.access.label) || (w.conn ? '拨号 ' + w.conn : '没读到拨号方式'))
       + (w.gw ? ' · 上级网关 ' + w.gw : '')
       + (w.ip ? ' · WAN IP ' + w.ip : '');
     info.innerHTML = `<div class="info">${ntEsc(d.note || d.hint || '没探测到光猫管理页')}</div>`;
