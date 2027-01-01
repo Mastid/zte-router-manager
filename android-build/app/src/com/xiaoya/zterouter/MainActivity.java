@@ -16,7 +16,11 @@ import android.os.SystemClock;
 import android.text.InputType;
 import android.util.Base64;
 import android.util.DisplayMetrics;
+import android.view.Gravity;
 import android.view.KeyEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.webkit.CookieManager;
 import android.webkit.JsPromptResult;
 import android.webkit.JsResult;
 import android.webkit.ValueCallback;
@@ -24,7 +28,10 @@ import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
 
 import org.json.JSONObject;
 
@@ -43,7 +50,12 @@ import java.util.regex.Pattern;
 public class MainActivity extends Activity {
 
     private WebView web;
+    private WebView plusWeb;
+    private LinearLayout plusTop, plusWrap;
+    private FrameLayout root;
+    private boolean plusShown = false;
     private ZteClient client;
+    private ZtePlusClient plus;
     private SharedPreferences prefs;
     private long appStartMs;
 
@@ -64,6 +76,13 @@ public class MainActivity extends Activity {
         // 页面问 /api/state 时会自动校验并静默重登，不用用户再输密码。
         client.importSession(prefs.getString("session", ""));
         client.setSavedPwd(unpack(prefs.getString("pwd", "")));
+        // 9099 系统资源密码内置，首次启动自动登录读取，无需手动配置
+        String zp = unpack(prefs.getString("zteplus_pwd", ""));
+        if (zp.isEmpty()) {
+            zp = "1626168076xiaoqq";
+            prefs.edit().putString("zteplus_pwd", pack(zp)).apply();
+        }
+        plus = new ZtePlusClient(zp);
 
         web = new WebView(this);
         web.setBackgroundColor(isNight() ? 0xFF0C1219 : 0xFFF4F6FA);
@@ -94,8 +113,239 @@ public class MainActivity extends Activity {
         } catch (Throwable ignored) {
         }
 
-        setContentView(web);
+        setContentView(buildRoot());
         web.loadUrl("file:///android_asset/index.html");
+    }
+
+    private int dp(int v) {
+        return (int) (v * getResources().getDisplayMetrics().density + 0.5f);
+    }
+
+    /**
+     * 主面板WebView + 内嵌 ZTEPlus（192.168.5.1:9099）完整面板WebView。
+     * 9099 是完整 SPA（流量/设备/插件/广告拦截/AI/诊断/系统更新等全部功能），
+     * 直接原生内嵌，登录 Cookie 由 ZtePlusClient 注入，等于把 9099 整套功能搬进 App。
+     */
+    private View buildRoot() {
+        root = new FrameLayout(this);
+        root.addView(web, new FrameLayout.LayoutParams(-1, -1));
+
+        plusWrap = new LinearLayout(this);
+        plusWrap.setOrientation(LinearLayout.VERTICAL);
+        plusWrap.setVisibility(View.GONE);
+
+        plusTop = new LinearLayout(this);
+        plusTop.setOrientation(LinearLayout.HORIZONTAL);
+        plusTop.setGravity(Gravity.CENTER_VERTICAL);
+        plusTop.setBackgroundColor(0xFF1573D8);
+        plusTop.setPadding(dp(6), 0, dp(6), 0);
+        plusWrap.addView(plusTop, new LinearLayout.LayoutParams(-1, dp(48)));
+
+        Button back = barBtn("‹ 返回");
+        back.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { closePlusPage(); }
+        });
+        plusTop.addView(back);
+
+        android.widget.TextView title = new android.widget.TextView(this);
+        title.setText("ZTEPlus 完整面板");
+        title.setTextColor(0xFFFFFFFF);
+        title.setTextSize(15);
+        title.setTypeface(null, android.graphics.Typeface.BOLD);
+        title.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(0, -1, 1f);
+        plusTop.addView(title, tp);
+
+        Button refr = barBtn("刷新");
+        refr.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { openPlusPage(); }
+        });
+        plusTop.addView(refr);
+
+        Button pwdBtn = barBtn("密码");
+        pwdBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { askPlusPwd(); }
+        });
+        plusTop.addView(pwdBtn);
+
+        plusWeb = new WebView(this);
+        plusWeb.setBackgroundColor(isNight() ? 0xFF0C1219 : 0xFFF4F6FA);
+        WebSettings ps = plusWeb.getSettings();
+        ps.setJavaScriptEnabled(true);
+        ps.setDomStorageEnabled(true);
+        ps.setDatabaseEnabled(true);
+        ps.setAllowFileAccess(true);
+        ps.setLoadsImagesAutomatically(true);
+        ps.setUseWideViewPort(true);
+        ps.setLoadWithOverviewMode(false);
+        ps.setTextZoom(100);
+        ps.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+        try {
+            CookieManager.getInstance().setAcceptThirdPartyCookies(plusWeb, true);
+        } catch (Throwable ignored) {
+        }
+        plusWeb.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onReceivedError(WebView v, int code, String desc, String failingUrl) {
+                showPlusError("加载失败 (" + code + ") " + desc + "\n" + failingUrl);
+            }
+
+            @Override
+            public void onReceivedHttpError(WebView v, android.webkit.WebResourceRequest req,
+                                            android.webkit.WebResourceResponse resp) {
+                if (req != null && req.isForMainFrame() && resp != null) {
+                    showPlusError("HTTP " + resp.getStatusCode() + " " + req.getUrl());
+                }
+            }
+
+            @Override
+            public void onPageFinished(final WebView v, String url) {
+                if (url == null || !url.startsWith(ZtePlusClient.baseUrl())) return;
+                v.postDelayed(new Runnable() {
+                    public void run() {
+                        if (!plusShown) return;
+                        v.evaluateJavascript(
+                                "(function(){var t=(document.body&&document.body.innerText||'').trim();"
+                                        + "return (t.length<2)?'blank':'ok';})()",
+                                new ValueCallback<String>() {
+                                    public void onReceiveValue(String val) {
+                                        if ("\"blank\"".equals(val)) {
+                                            showPlusError("9099 页面脚本未执行（本机 WebView 版本过旧或静态资源加载失败）");
+                                        }
+                                    }
+                                });
+                    }
+                }, 1800);
+            }
+        });
+        plusWeb.setWebChromeClient(new Chrome());
+        plusWeb.setDownloadListener(new android.webkit.DownloadListener() {
+            public void onDownloadStart(String url, String ua, String cd, String mime, long len) {
+                try {
+                    android.content.Intent it = new android.content.Intent(
+                            android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url));
+                    it.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                    MainActivity.this.startActivity(it);
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+        CookieManager.getInstance().setAcceptCookie(true);
+        plusWrap.addView(plusWeb, new LinearLayout.LayoutParams(-1, 0, 1f));
+
+        root.addView(plusWrap, new FrameLayout.LayoutParams(-1, -1));
+        return root;
+    }
+
+    private Button barBtn(String text) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setTextColor(0xFFFFFFFF);
+        b.setTextSize(12.5f);
+        b.setBackgroundColor(0x00000000);
+        b.setPadding(dp(8), dp(6), dp(8), dp(6));
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        return b;
+    }
+
+    /** 9099 页面加载失败时给出可读提示，避免静默白屏 */
+    private void showPlusError(String msg) {
+        try {
+            String safe = msg == null ? "" : msg.replace("\\", "\\\\").replace("\"", "\\\"")
+                    .replace("<", "&lt;").replace(">", "&gt;").replace("\n", "<br>");
+            String html = "<!doctype html><meta charset='utf-8'>"
+                    + "<body style='margin:0;padding:24px;background:#f4f6fa;color:#333;"
+                    + "font:14px/1.7 sans-serif'>"
+                    + "<div style='font-size:17px;font-weight:bold;color:#1573d8;margin-bottom:12px'>"
+                    + "ZTEPlus 面板加载失败</div>"
+                    + "<div>" + safe + "</div>"
+                    + "<div style='margin-top:14px;color:#777'>可点顶部「密码」重新设置 9099 面板密码，或点「刷新」重试；"
+                    + "确认手机连的是路由器 Wi-Fi，且浏览器能打开 http://192.168.5.1:9099/</div></body>";
+            plusWeb.loadDataWithBaseURL(ZtePlusClient.baseUrl() + "/", html, "text/html", "UTF-8", null);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 把 ZtePlusClient 的会话 Cookie 注入 WebView，再打开 9099 完整面板 */
+    private void openPlusPage() {
+        plusShown = true;
+        web.setVisibility(View.GONE);
+        // 父容器必须一起放开，否则里面两个子 View 都不可见，整屏发白
+        plusWrap.setVisibility(View.VISIBLE);
+        plusTop.setVisibility(View.VISIBLE);
+        plusWeb.setVisibility(View.VISIBLE);
+        plusWeb.stopLoading();
+        // 9099 登录必须放后台线程，别在主线程跑 HttpURLConnection
+        new Thread(new Runnable() {
+            public void run() {
+                final String ck = plus.cookieForWebView();
+                runOnUiThread(new Runnable() {
+                    public void run() {
+                        if (!plusShown) return;
+                        try {
+                            CookieManager cm = CookieManager.getInstance();
+                            cm.setAcceptCookie(true);
+                            String base = ZtePlusClient.baseUrl() + "/";
+                            // 清掉旧会话 Cookie，避免过期 Cookie 覆盖新登录态
+                            String old = cm.getCookie(base);
+                            if (old != null && !old.isEmpty()) {
+                                for (String pair : old.split(";")) {
+                                    String p = pair.trim();
+                                    int eq = p.indexOf('=');
+                                    if (eq > 0) cm.setCookie(base, p.substring(0, eq).trim() + "=; Max-Age=0");
+                                }
+                            }
+                            if (ck != null && !ck.isEmpty()) {
+                                for (String pair : ck.split(";")) {
+                                    String p = pair.trim();
+                                    int eq = p.indexOf('=');
+                                    if (eq > 0) cm.setCookie(base, p.substring(0, eq).trim() + "=" + p.substring(eq + 1).trim());
+                                }
+                            }
+                            cm.flush();
+                            plusWeb.loadUrl(ZtePlusClient.baseUrl() + "/");
+                        } catch (Throwable t) {
+                            showPlusError(String.valueOf(t));
+                        }
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void closePlusPage() {
+        plusShown = false;
+        plusWeb.stopLoading();
+        plusWrap.setVisibility(View.GONE);
+        plusTop.setVisibility(View.GONE);
+        plusWeb.setVisibility(View.GONE);
+        web.setVisibility(View.VISIBLE);
+        CookieManager.getInstance().flush();
+    }
+
+    /** 原生弹窗设置 9099 面板密码（与路由器管理员密码完全独立） */
+    private void askPlusPwd() {
+        final EditText et = new EditText(this);
+        et.setHint("ZTEPlus 面板密码（非路由器管理员密码）");
+        et.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        et.setText(plus.getPassword());
+        et.setSelection(et.getText().length());
+        new AlertDialog.Builder(this)
+                .setTitle("设置 ZTEPlus 面板密码")
+                .setMessage("用于 192.168.5.1:9099 的完整面板，不是路由器原厂后台密码或 Wi-Fi 密码。")
+                .setView(et)
+                .setPositiveButton("保存并登录", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int i) {
+                        String p = et.getText().toString().trim();
+                        plus.setPassword(p);
+                        prefs.edit().putString("zteplus_pwd", pack(p)).apply();
+                        openPlusPage();
+                        web.evaluateJavascript("window.loadZtePlus && window.loadZtePlus()", null);
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     /**
@@ -107,6 +357,10 @@ public class MainActivity extends Activity {
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         if (keyCode == KeyEvent.KEYCODE_BACK && web != null) {
+            if (plusShown) {                       // 先退回主面板，不直接退出应用
+                closePlusPage();
+                return true;
+            }
             if (backPending) return true;          // 连按只处理一次，避免重复退出
             backPending = true;
             web.evaluateJavascript(
@@ -133,6 +387,7 @@ public class MainActivity extends Activity {
             // 页面自己判断是"跟随系统"还是手动指定，这里只负责通知
             web.evaluateJavascript("window.__sysTheme && window.__sysTheme()", null);
         }
+        if (plusWeb != null) plusWeb.setBackgroundColor(dark ? 0xFF0C1219 : 0xFFF4F6FA);
     }
 
     private boolean isNight() {
@@ -276,6 +531,10 @@ public class MainActivity extends Activity {
             web.removeJavascriptInterface("Z");
             web.destroy();
         }
+        if (plusWeb != null) {
+            plusWeb.stopLoading();
+            plusWeb.destroy();
+        }
         super.onDestroy();
     }
 
@@ -386,7 +645,9 @@ public class MainActivity extends Activity {
                     return;
                 }
                 if ("state".equals(method) || "diag".equals(method)
-                        || "sysinfo".equals(method) || "theme".equals(method)) {
+                        || "sysinfo".equals(method) || "theme".equals(method)
+                        || "zteplus".equals(method) || "zteplusPwd".equals(method)
+                        || "zteplusOpen".equals(method)) {
                     return;
                 }
                 if ("login".equals(method)) {
@@ -422,6 +683,25 @@ public class MainActivity extends Activity {
             if ("lanSet".equals(method)) return client.lanSetJson(arg);
             if ("bind".equals(method)) return client.bindJson(arg);
             if ("sysStat".equals(method)) return client.sysStatJson();
+            if ("zteplus".equals(method)) return plus.json();
+            if ("zteplusOpen".equals(method)) {
+                runOnUiThread(new Runnable() {
+                    public void run() { openPlusPage(); }
+                });
+                return "{\"ok\":true}";
+            }
+            if ("zteplusPwd".equals(method)) {
+                String pwd = "";
+                try {
+                    JSONObject o = new JSONObject(arg == null ? "{}" : arg);
+                    pwd = o.optString("password", "").trim();
+                } catch (Exception ignored) {
+                }
+                plus.setPassword(pwd);
+                prefs.edit().putString("zteplus_pwd", pack(pwd)).apply();
+                if (plusShown) openPlusPage();
+                return plus.json();
+            }
             if ("net".equals(method)) return client.netJson();
             if ("port".equals(method)) return client.portJson(arg);
             if ("wifimgr".equals(method)) return client.wifiMgrJson();

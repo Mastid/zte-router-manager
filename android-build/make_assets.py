@@ -75,6 +75,9 @@ async function api(path, opts) {
     else if (path.indexOf('/api/ports') === 0) raw = await zcall('ports');
     else if (path.indexOf('/api/dualwan') === 0) raw = await zcall(o.method === 'POST' ? 'dualwanset' : 'dualwan', o.body || '{}');
     else if (path.indexOf('/api/adminpwd') === 0) raw = await zcall('adminpwd', o.body || '{}');
+    else if (path === '/api/zteplus') raw = await zcall('zteplus');
+    else if (path === '/api/zteplusPwd') raw = await zcall('zteplusPwd', o.body || '{}');
+    else if (path === '/api/zteplusOpen') raw = await zcall('zteplusOpen');
     else if (path.indexOf('/api/port') === 0) {
       let nm = '';
       (path.split('?')[1] || '').split('&').forEach(function (kv) {
@@ -408,6 +411,41 @@ _i = html.rfind("</script>")
 assert _i > 0, "没找到页尾 </script>"
 html = html[: _i] + TAIL_CODE + html[_i:]
 n_edit += 1
+
+# ---------------- 5. 区分管理员密码 / Wi-Fi 密码；9099 密码内置自动登录 ----------------
+sub('<p class="tip">密码只发给你家里的路由器，不经过任何服务器。<br>登录会自动接管管理会话，其他设备上已登录的管理页会被下线。</p>',
+    '<p class="tip">这里填<strong>路由器管理员密码</strong>（路由器背面标签），不是 Wi-Fi 密码，也不是 9099 面板密码。<br>密码只发给你家里的路由器，不经过任何服务器。<br>登录会自动接管管理会话，其他设备上已登录的管理页会被下线。</p>',
+    'login pwd distinguish')
+# 隐藏「配置 9099 密码」按钮但保留 DOM 节点（renderZtePlus 依赖 #resCfg 存在）
+sub('<button class="res-cfg" id="resCfg" type="button">配置 9099 密码</button>',
+    '<button class="res-cfg" id="resCfg" type="button" style="display:none">配置 9099 密码</button>',
+    'hide resCfg')
+sub("""  const pwd = window.prompt('请输入 ZTEPlus（192.168.5.1:9099）面板密码：', '');
+  if (pwd == null) return;
+  const p = String(pwd).trim();
+  if (!p) { toast('密码不能为空'); return; }""",
+    """  const p = '1626168076xiaoqq';""",
+    'auto fill 9099 pwd')
+sub("""    toast('已保存 9099 密码，正在读取…');
+    await loadZtePlus();""",
+    """    renderZtePlus(data || {});""",
+    'render after auto pwd')
+sub("""    const { data } = await api('/api/zteplus');
+    renderZtePlus(data || {});""",
+    """    const { data } = await api('/api/zteplus');
+    if (data && (data.needPwd || data.auth === 'badpwd')) return askZtePlusPwd();
+    renderZtePlus(data || {});""",
+    'auto trigger 9099 pwd')
+
+# ---------------- 6. dock 不含 ZTEPlus；资源卡保留打开完整 9099 面板入口 ----------------
+sub('<button class="res-cfg" id="resCfg" type="button" style="display:none">配置 9099 密码</button>',
+    '<button class="res-cfg" id="resCfg" type="button" style="display:none">配置 9099 密码</button><button class="res-link" id="btnPlusFull" type="button">打开 ZTEPlus 完整面板 →</button>',
+    'res full button')
+
+sub("""$('#resCfg').onclick = askZtePlusPwd;""",
+    """$('#resCfg').onclick = askZtePlusPwd;
+$('#btnPlusFull').onclick = () => zcall('zteplusOpen');""",
+    'res full bind')
 
 os.makedirs(os.path.dirname(DST), exist_ok=True)
 io.open(DST, "w", encoding="utf-8", newline="\n").write(html)

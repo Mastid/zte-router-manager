@@ -272,8 +272,9 @@ public class ZteClient {
                 return "{\"ok\":true,\"logged\":true,\"error\":null,\"kicked\":" + kickedJson() + "}";
             }
             lastErr = error;
-            // 密码类错误重试只会触发锁定，绝不重试
-            if (error != null && error.contains("密码不正确")) {
+            // 密码类错误 / 固件已锁定绝不重试：连续提交会把路由器管理员登录锁死
+            if (error != null && (error.contains("密码不正确")
+                    || error.contains("已临时锁定") || error.contains("锁定"))) {
                 break;
             }
             if (attempt < 3) {
@@ -611,7 +612,9 @@ public class ZteClient {
                     || error.contains("页面过期") || error.contains("1452"));
             boolean busy = error != null && (error.contains("preempt")
                     || error.contains("管理员会话"));
-            if (!csrf && !(busy && i < 2)) return false;
+            boolean fatal = error != null && (error.contains("密码不正确")
+                    || error.contains("已临时锁定") || error.contains("锁定"));
+            if (fatal || (!csrf && !(busy && i < 2))) return false;
             trace("登录失败(" + (csrf ? "令牌过期" : (busy ? "会话被占" : "其他")) + ")，重试 " + (i + 1));
             try {
                 Thread.sleep(csrf ? 350 : 1200);
@@ -699,13 +702,19 @@ public class ZteClient {
             }
             double lock = num(res.get("lockingTime"));
             String msg = (str(res.get("loginErrMsg")) + " " + str(res.get("loginErrType"))).trim().toLowerCase();
+            // 固件把密码错误报成 e_invalid_user_pwd，不含 password/userpass 字样，
+            // 以前会落到 else 被上层误判为可重试，连打 3 轮触发管理员登录锁定。
+            boolean wrongPwd = msg.contains("invalid_user_pwd") || msg.contains("user_pwd")
+                    || msg.contains("wrong password") || msg.contains("invalid password")
+                    || msg.contains("userpass") || msg.contains("password")
+                    || msg.contains("error") || msg.contains("密码不正确");
             if (lock > 0) {
-                error = String.format("尝试次数过多，已临时锁定，请等待 %d 秒后再试", (int) lock);
+                error = String.format("尝试次数过多，已临时锁定，请等待 %d 秒后再试（期间不要反复点登录）", (int) lock);
             } else if (msg.contains("preempt")) {
                 noFightUntil = System.currentTimeMillis() + 90000L;
-                error = "路由器上还有其他管理员会话（例如电脑面板正在登录），请先退出那边再试";
-            } else if (msg.contains("error") || msg.contains("password") || msg.contains("userpass")) {
-                error = "密码不正确，可查看路由器背面标签";
+                error = "路由器上还有其他管理员会话（例如电脑面板正在登录），请先退出那边再试，或点「重新登录」强制接管";
+            } else if (wrongPwd) {
+                error = "密码不正确，可查看路由器背面标签（管理员密码不是 Wi-Fi 密码，也不是 9099 面板密码）";
             } else {
                 String raw = r2.body == null ? "" : r2.body;
                 if (raw.length() > 100) raw = raw.substring(0, 100);

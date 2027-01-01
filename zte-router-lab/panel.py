@@ -26,7 +26,9 @@ from Crypto.PublicKey import RSA
 
 import compat          # 固件族探测 / 资源解析（多机型适配）
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+# 支持打包版把「可写数据目录」与「只读资源目录」分离；默认两者都是源码目录，原有行为不变
+BASE_DIR = os.environ.get("ZTE_DATA_DIR") or os.path.dirname(os.path.abspath(__file__))
+RES_DIR = os.environ.get("ZTE_RES_DIR") or BASE_DIR
 HOST = os.environ.get("ZTE_HOST", "192.168.5.1")
 PORT = int(os.environ.get("ZTE_PORT", "8900"))
 # ZTE_BIND=0.0.0.0 时手机/PWA 可从局域网访问；此时自动要求访问码保护
@@ -71,7 +73,8 @@ def _panel_addr():
 # 路由器每次响应都会轮换一次性令牌，所有请求必须串行，否则并发会把令牌抢废（返回 1452 页面过期）
 ROUTER = threading.RLock()
 # pwd 只存在内存里，用于会话掉线后自动重登，退出即清空
-S = {"logged": False, "token": None, "error": None, "at": 0, "pwd": None, "wpwd": {},
+S = {"logged": False, "token": None, "sess": None, "error": None, "at": 0, "pwd": None, "wpwd": {},
+     "tok_hist": [],  # 最近轮换过的令牌（密码密文可能用链上任意一个加密，兜底解密用）
      # kick: 上一次成功顶掉的设备；pending: 当前占着名额没顶成的设备；claim: 用户主动登录过
      "kick": None, "pending": None, "preempt_at": 0, "claim": False}
 # mode: 会话令牌的携带位置（body=固件行为）；last: 最近一次响应的头，仅用于诊断
@@ -182,8 +185,13 @@ def req(path, data=None, timeout=12):
             resp = OPENER.open(r, timeout=timeout)
             G["last"] = dict(resp.headers)
             tok = resp.headers.get("x_xsrf_token")
+            G["last_xsrf"] = tok or ""
             if tok:
                 S["token"] = tok
+                hist = S.setdefault("tok_hist", [])
+                if not hist or hist[-1] != tok:
+                    hist.append(tok)
+                    del hist[:-32]
             return resp.status, resp.read().decode("utf-8", "replace")
         except urllib.error.HTTPError as e:
             G["last"] = dict(e.headers)
@@ -1006,7 +1014,8 @@ def _login_once(password, prefer_header=False):
 
     if res.get("login_need_refresh"):
         # 拿到会话≠真的生效：可能被别的设备占着（返回 LOGIN_PREEMPT_ID），交给 _claim 确认
-        S.update(token=res.get("sess_token") or sess, pwd=password, wpwd={})
+        _st = res.get("sess_token") or sess
+        S.update(token=_st, sess=_st, pwd=password, wpwd={}, tok_hist=[_st])
         return True, None, False
 
     lock = res.get("lockingTime") or 0
@@ -1133,7 +1142,7 @@ def relogin_force(password=None):
         JAR.clear()
     except Exception:
         pass
-    S.update(logged=False, token=None, error=None, kick=None, pending=None)
+    S.update(logged=False, token=None, sess=None, error=None, kick=None, pending=None)
     ok = login(pwd, preempt=True)
     if ok:
         return True, None
@@ -1255,15 +1264,33 @@ def read_wifi_raw():
 
 
 def _read_net():
-    """外网实时计数器：只读一次 home_device_data，给 1 秒轮询用（比 /api/all 轻得多）"""
+    """外网实时计数器：只读一次 home_device_data，给 1 秒轮询用（比 /api/all 轻得多）
+    顺带带上在线设备数（走 5 秒缓存的 clients 原始数据，几乎不增加路由器压力）"""
     home = vget("device", "vue_home_device_data")
     basic = (home.get("OBJ_HOME_BASICINFO_ID") or [{}])[0]
+    count = None
+    wired = 0
+    try:
+        clients = _clients_raw().get("OBJ_CLIENTS_ID") or []
+        count = len(clients)
+        wired = sum(1 for c in clients if "802.11" not in (c.get("InterfaceType") or ""))
+    except Exception:
+        pass
+    if count is None:
+        try:
+            count = int(str(basic.get("AccessDevNum") or "").strip())
+            wired = 0
+        except Exception:
+            count = None
     return {
         "ok": True,
         "status": basic.get("WANStatus", ""),
         "up": basic.get("WANUpRate", ""),
         "down": basic.get("WANDownRate", ""),
         "speed": basic.get("WANSpeed", ""),
+        "count": count,
+        "wired": wired,
+        "wireless": (count - wired) if count is not None else None,
         "ts": int(time.time() * 1000),
     }
 
@@ -1276,13 +1303,85 @@ def api_net():
         return {"ok": False, "error": str(e), "ts": int(time.time() * 1000)}
 
 
+_UPTIME_C = {"at": 0.0, "val": ""}
+
+
+def _router_uptime():
+    """路由器整机运行时长（秒）。
+
+    BE6800 Pro+ 等新固件的 wan 对象里没有 UpTime，整机运行时长在原厂「系统信息」
+    用的 home_managreg_lua → OBJ_DEVINFO_ID[0].UpTime（秒），单独取并做短缓存。
+    """
+    now = time.time()
+    ttl = 60 if _UPTIME_C["val"] else 15
+    if _UPTIME_C["at"] and now - _UPTIME_C["at"] < ttl:
+        return _UPTIME_C["val"]
+    val = ""
+    for path, obj in (
+        ("/?_type=vueData&_tag=home_managreg_lua", "OBJ_DEVINFO_ID"),
+        ("/?_type=vueData&_tag=vue_home_device_data", "OBJ_HOME_BASICINFO_ID"),
+    ):
+        try:
+            g = fetch(path)
+        except Exception:
+            continue
+        arr = g.get(obj) or []
+        if not arr or not isinstance(arr[0], dict):
+            continue
+        it = arr[0]
+        for k in ("UpTime", "RunningTime", "RunTime", "SystemUpTime", "Uptime", "uptime"):
+            if it.get(k) not in (None, ""):
+                val = it.get(k)
+                break
+        if val:
+            break
+    _UPTIME_C.update(at=now, val=val)
+    return val
+
+
+def _wan_access(wan, net=None):
+    """自动识别 WAN 接入方式：宽带拨号（PPPoE）/ DHCP 自动获取 / 静态 IP / 桥接。
+
+    口径对齐固件 vue_internet_data：
+      * OBJ_ETHWANCPPP_ID → PPPoE 拨号（WANCName / TransType = PPPoE，带 UserName）
+      * OBJ_ETHWANCIP_ID  → IP 接入（DHCP 自动获取或静态 IP）
+      * OBJ_ETHWANCBRIDGE_ID → 桥接模式
+    WANCName 与官方 Internet_WANInfo_lua 页面显示的联网方式同源。
+    """
+    net = net or {}
+    wan = wan or {}
+    raw = " ".join(str(wan.get(k) or "") for k in (
+        "WANCName", "TransType", "Addressingtype", "IPAcquireMode",
+        "WanMode", "WANC_TYPE", "AccessMode", "WanAccessType", "Name"))
+    up = raw.upper()
+    has_ppp = bool(net.get("OBJ_ETHWANCPPP_ID")) or bool(wan.get("UserName"))
+    has_ip = bool(net.get("OBJ_ETHWANCIP_ID"))
+    has_bridge = bool(net.get("OBJ_ETHWANCBRIDGE_ID"))
+    if "PPPOE" in up or "PPTP" in up or "L2TP" in up or (has_ppp and not has_ip):
+        return {"mode": "pppoe", "label": "宽带拨号（PPPoE）"}
+    if has_bridge or "BRIDGE" in up or "桥接" in raw:
+        return {"mode": "bridge", "label": "桥接模式"}
+    if "STATIC" in up or "静态" in raw:
+        return {"mode": "static", "label": "静态 IP"}
+    if "DHCP" in up or "AUTO" in up or "DYNAMIC" in up or has_ip or "自动" in raw:
+        return {"mode": "dhcp", "label": "DHCP 自动获取"}
+    if has_ppp:
+        return {"mode": "pppoe", "label": "宽带拨号（PPPoE）"}
+    return {"mode": "", "label": ""}
+
+
 def api_all():
     home = vget("device", "vue_home_device_data")
     env = (home.get("OBJ_GLOBAL_ENV") or [{}])[0]
     basic = (home.get("OBJ_HOME_BASICINFO_ID") or [{}])[0]
 
     net = vget("wan", "vue_internet_data")
-    wan = (net.get("OBJ_ETHWANCPPP_ID") or [{}])[0]
+    # DHCP/静态 IP 模式下固件不出 OBJ_ETHWANCPPP_ID，要退回 IP/桥接表才读得到 WAN 参数
+    wan_rows = (net.get("OBJ_ETHWANCPPP_ID")
+                or net.get("OBJ_ETHWANCIP_ID")
+                or net.get("OBJ_ETHWANCBRIDGE_ID")
+                or [])
+    wan = (wan_rows or [{}])[0]
 
     wifi_raw = read_wifi_raw()
     psk = {x.get("_InstID_PSK", ""): x for x in wifi_raw.get("OBJ_WLANPSK_ID", [])}
@@ -1299,7 +1398,7 @@ def api_all():
             "auth": ap.get("11iAuthMode") or ap.get("WPAAuthMode") or "",
             "max": ap.get("MaxUserNum", ""),
             "hidden": ap.get("ESSIDHideEnable") == "1",
-            "hasPwd": bool(p.get("KeyPassphrase")),
+            "hasPwd": bool(p.get("KeyPassphrase") or p.get("PreSharedKey")),
         })
     wifi.sort(key=lambda x: 0 if x["band"] == "2.4G" else 1)
 
@@ -1343,10 +1442,11 @@ def api_all():
             "down": basic.get("WANDownRate", ""),
             "speed": basic.get("WANSpeed", ""),
             "ip": wan.get("IPAddress", ""),
-            "uptime": fmt_dur(wan.get("UpTime")),
+            "uptime": fmt_dur(wan.get("UpTime") or basic.get("UpTime") or _router_uptime()),
             "user": wan.get("UserName", ""),
             "type": wan.get("WANCName", ""),
             "conn": wan.get("ConnType", ""),
+            "access": _wan_access(wan, net),
             "gw": (wan.get("DefaultGateway") or wan.get("Gateway")
                    or basic.get("DefaultGateway") or ""),
             "dns": (wan.get("DNSServers") or wan.get("DNSServer")
@@ -1374,65 +1474,146 @@ def _slog_pwd(msg):
 def _read_psk(inst, cache_key, use_cache=True):
     """
     按 PSK 实例读当前密码（主 SSID 与兼容网络的 PSK 实例名不同，逻辑一样）。
-    关键：路由器是用「本次请求携带的 _sessionTOKEN」作为 AES 口令加密的，
-    响应头里的 x_xsrf_token 是下一次用的新令牌，不能拿来解密。
-    另外连续多次调用会触发路由器的保护机制，所以读到就缓存。
+
+    固件前端（app.js）：GetPassword 返回的 KeyPassphrase 用 AES-CBC 加密，
+    key=SHA256(令牌)，iv=SHA256(令牌倒序) 前 16 字节；令牌取 g_sessionTmpToken，
+    而 g_sessionTmpToken 在每次响应拦截器里被响应头 x_xsrf_token 覆盖
+    （登录时先是响应 JSON 的 sess_token）。不同固件版本取链上哪一枚令牌不一致，
+    所以这里把「本次发送携带的令牌 / 响应头新令牌 / 登录 sess / 最近轮换过的全部令牌」
+    都当候选试一遍，并在同一把 ROUTER 锁内完成 发请求→读响应头，避免轮询线程抢走令牌。
+    连续多次调用会触发路由器的保护机制，读到就缓存；读不到不缓存（下次点眼睛可重试）。
     """
     ensure()
-    if use_cache and cache_key in S["wpwd"]:
+    if use_cache and S["wpwd"].get(cache_key):
         return S["wpwd"][cache_key]
-    tok = S["token"] or ""
     form = {
         "IF_ACTION": "GetPassword",
         "ACTION_TYPE": "wlanPassword",
         "_InstID_PASS": inst,
         "PASSTYPE": "PSK",
     }
+    sent = xsrf = ""
+    txt = ""
     for attempt in (0, 1):
-        time.sleep(0.3)                 # 路由器对连续读密码敏感，稍作间隔
-        tok = S["token"] or ""          # 必须用发请求那一刻的令牌解密
-        form["_sessionTOKEN"] = tok
-        st, txt = req("/?_type=vueData&_tag=vuecfg_data", form)
+        time.sleep(0.25)                # 路由器对连续读密码敏感，稍作间隔
+        with ROUTER:                    # 整个「取令牌→发请求→记响应头」不许别的请求插进来
+            sent = S["token"] or ""
+            form["_sessionTOKEN"] = sent
+            G["last_xsrf"] = ""
+            st, txt = req("/?_type=vueData&_tag=vuecfg_data", form)
+            xsrf = G.get("last_xsrf") or ""
         if not _dead(txt):
             break
         S["logged"] = False
         if attempt == 0 and _relogin():
             continue
         raise RuntimeError("NOT_LOGGED")
+
     g = groups(txt)
     items = g.get("OBJ_WLANPSK_ID") or []
 
-    def _valid(raw):
+    # 候选令牌（最近/最可能的排前面）
+    keys = []
+
+    def _addk(k):
+        k = str(k or "")
+        if k and k not in keys:
+            keys.append(k)
+
+    for k in (xsrf, S["token"], sent, S.get("sess")):
+        _addk(k)
+    for k in reversed(S.get("tok_hist") or []):
+        _addk(k)
+
+    def _sig(k):
+        k = str(k or "")
+        if not k:
+            return "-"
+        return "%d:%s..%s" % (len(k), hashlib.md5(k.encode("utf-8")).hexdigest()[:6], k[-4:])
+
+    def _plain_ok(v):
+        return bool(v) and 1 <= len(v) <= 63 and all(32 <= ord(ch) < 127 for ch in v)
+
+    def _dec(raw):
+        """返回 (明文, 命中方式)；解不出返回 ('', '')"""
+        raw = str(raw or "").strip()
         if not raw:
-            return ""
+            return "", ""
         try:
-            v = dec_para(raw, tok, tok[::-1])
+            raw_b = base64.b64decode(raw, validate=False)
         except Exception:
-            return ""
-        if not v or any(ord(ch) < 32 or ord(ch) > 126 for ch in v):
-            return ""
-        return v
+            raw_b = b""
+        if raw_b and len(raw_b) % 16 == 0:
+            for ki, k in enumerate(keys):
+                kb = hashlib.sha256(k.encode("utf-8")).digest()
+                rb = hashlib.sha256(k[::-1].encode("utf-8")).digest()
+                # v1 = 固件实现（iv 取 SHA256(倒序) 前16）；v2 取后16；v3 key/iv 互换
+                for label, key, iv in (("v1", kb, rb[:16]), ("v2", kb, rb[16:]), ("v3", rb, kb[:16])):
+                    try:
+                        pt = AES.new(key, AES.MODE_CBC, iv).decrypt(raw_b)
+                    except Exception:
+                        continue
+                    try:
+                        s = pt.rstrip(b"\x00").decode("utf-8")
+                    except Exception:
+                        s = ""
+                    if _plain_ok(s):
+                        return s, "k%d/%s/zero" % (ki, label)
+                    n = pt[-1] if pt else 0
+                    if 1 <= n <= 16 and pt[-n:] == bytes([n]) * n:
+                        try:
+                            s = pt[:-n].decode("utf-8")
+                        except Exception:
+                            s = ""
+                        if _plain_ok(s):
+                            return s, "k%d/%s/pkcs7" % (ki, label)
+        # 明文兜底：只接受不像 base64 密文的串，避免把解不开的密文当密码显示
+        if _plain_ok(raw) and not (len(raw) % 4 == 0 and re.match(r"^[A-Za-z0-9+/=]+$", raw)):
+            return raw, "plain"
+        return "", ""
+
+    def _item_pwd(it):
+        # 不同固件密文放在不同字段：老款 KeyPassphrase，新款可能只填 PreSharedKey
+        for f in ("KeyPassphrase", "PreSharedKey"):
+            v, how = _dec(it.get(f))
+            if v:
+                return v, f, how
+        return "", "", ""
 
     # 1) 先按实例名精确匹配（返回里常同时带两个频段）
     hit = [it for it in items
            if inst in (it.get("_InstID"), it.get("_InstID_PSK"), it.get("_InstID_PASS"))]
     if not hit and len(items) == 1:
         hit = items
-    got = [v for v in (_valid(it.get("KeyPassphrase")) for it in hit) if v]
-    if len(got) == 1:
+    got_all = [_item_pwd(it) for it in hit]
+    got = [v for v, f, how in got_all if v]
+    where = ",".join(sorted({f for v, f, how in got_all if f}))
+    how_hit = ",".join(sorted({how for v, f, how in got_all if how}))
+
+    # 2) 匹配不到时把返回条目都试一遍：只有「唯一」能解出可打印密码才采用
+    every = []
+    for it in items:
+        v = _item_pwd(it)[0]
+        if v and v not in every:
+            every.append(v)
+
+    diag = ";".join("%s=%d" % (f, len(str(it.get(f) or "")))
+                    for it in items[:2] for f in ("KeyPassphrase", "PreSharedKey"))
+    raw0 = ""
+    if items:
+        raw0 = str(items[0].get("KeyPassphrase") or "")
+    _slog_pwd("%s hit=%d got=%d every=%d field=%s how=%s keys=%d sent=%s xsrf=%s sess=%s hist=%d rawlen=%d raw=%s fields=%s" % (
+        inst, len(hit), len(got), len(every), where or "-", how_hit or "-",
+        len(keys), _sig(sent), _sig(xsrf), _sig(S.get("sess")), len(S.get("tok_hist") or []),
+        len(raw0), raw0[:64], diag))
+
+    if len(set(got)) == 1 and got:
         S["wpwd"][cache_key] = got[0]
         return got[0]
-
-    # 2) 匹配不到时把返回条目都试一遍：只有「唯一」能解出可打印密码才采用，
-    #    多个都能解说明固件没按实例返回，宁可不显示也不能张冠李戴
-    every = [v for v in (_valid(it.get("KeyPassphrase")) for it in items) if v]
-    _slog_pwd("%s hit=%d got=%d every=%d keys=%s" % (
-        inst, len(hit), len(got), len(every),
-        ",".join(sorted({k for it in items for k in it.keys()}))[:300]))
     if not hit and len(every) == 1:
         S["wpwd"][cache_key] = every[0]
         return every[0]
-    S["wpwd"][cache_key] = ""
+    S["wpwd"].pop(cache_key, None)      # 失败不缓存，下一次还能重试
     return ""
 
 
@@ -1600,10 +1781,10 @@ def _log_raw(tag, txt):
         pass
 
 
-def _raw_get(path):
+def _raw_get(path, timeout=12):
     """取原始响应文本（fetch 只返回解析后的分组，这里需要原文兜底排查）"""
     ensure()
-    st, txt = req(path)
+    st, txt = req(path, timeout=timeout)
     if st == 404:
         # 404 只表示这个 tag 不存在；这台固件的 404 页正文带 SessionTimeout，
         # 早先按 _dead() 处理会把会话误判掉线、把后续请求全带死
@@ -1612,7 +1793,7 @@ def _raw_get(path):
     if st != 200 or _dead(txt):
         S["logged"] = False
         if _relogin():
-            st, txt = req(path)
+            st, txt = req(path, timeout=timeout)
             if st == 404:
                 _slog("404", path)
                 return ""
@@ -1863,7 +2044,7 @@ def read_ports():
     name = 机身丝印名（已按 PORT_SWAP 校正），fw = 固件里的别名（LAN1/LAN2/LAN3），
     if = 接口名（eth1..eth3），设备归属就按 if 精确匹配。
     """
-    st, txt = req(ports_path(), timeout=6)
+    st, txt = req(ports_path(), timeout=4)
     if st != 200:
         raise RuntimeError("网口状态接口返回 HTTP %s" % st)
     try:
@@ -1940,6 +2121,148 @@ def read_ports():
             wan_row["speedFrom"] = "wanbasic"
     out.sort(key=lambda x: (0 if x["wan"] else 1, _lan_num(x["name"])))
     return out
+
+
+# ---------- ZTEPlus（9099）系统资源：CPU 负载 / 运行内存 / 可用存储空间 ----------
+ZTEPLUS_BASE = "http://192.168.5.1:9099"
+ZTEPLUS = {"pwd": "", "csrf": "", "lock": threading.RLock()}
+_ZP_OPENER = urllib.request.build_opener(
+    urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+
+
+def _zp_req(method, path, body=None, retry=True):
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    headers = {"Accept": "application/json, text/plain, */*", "Cache-Control": "no-store"}
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    if ZTEPLUS["csrf"] and method != "GET":
+        headers["X-CSRF-Token"] = ZTEPLUS["csrf"]
+    r = urllib.request.Request(ZTEPLUS_BASE + path, data=data, headers=headers, method=method)
+    try:
+        resp = _ZP_OPENER.open(r, timeout=6)
+        return resp.status, resp.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode("utf-8", "replace")
+    except Exception as e:
+        return 0, str(e)
+
+
+def _zp_j(txt):
+    try:
+        return json.loads(txt)
+    except Exception:
+        return {}
+
+
+def _zp_login():
+    ZTEPLUS["csrf"] = ""
+    st, txt = _zp_req("POST", "/api/v1/auth/login",
+                      {"password": ZTEPLUS["pwd"], "remember": "30d"}, retry=False)
+    if st == 0:
+        return "error"
+    if st != 200:
+        j = _zp_j(txt)
+        return "badpwd" if (st == 401 or j.get("error") in
+                            ("invalid_credentials", "setup_required")) else "error"
+    j = _zp_j(txt)
+    if j.get("csrf_token"):
+        ZTEPLUS["csrf"] = j["csrf_token"]
+    st, txt = _zp_req("GET", "/api/v1/auth/state", retry=False)
+    j = _zp_j(txt)
+    if j.get("csrf_token"):
+        ZTEPLUS["csrf"] = j["csrf_token"]
+    return "ok" if j.get("authenticated") else "error"
+
+
+def _zp_num(d, *keys):
+    if not isinstance(d, dict):
+        return None
+    for k in keys:
+        if k in d and d[k] is not None:
+            try:
+                return float(d[k])
+            except Exception:
+                pass
+    return None
+
+
+def _zp_put(out, k, v):
+    if v is not None:
+        out[k] = int(v) if abs(v - round(v)) < 0.0001 else v
+
+
+def api_zteplus():
+    with ZTEPLUS["lock"]:
+        out = {"ok": True, "configured": bool(ZTEPLUS["pwd"]),
+               "source": ZTEPLUS_BASE + "/api/v1/status"}
+        if not ZTEPLUS["pwd"]:
+            out.update(needPwd=True, auth="needpwd")
+            return out
+        st, txt = _zp_req("GET", "/api/v1/status")
+        if st == 401:
+            r = _zp_login()
+            if r != "ok":
+                out.update(auth=r, needPwd=(r == "badpwd"),
+                           ok=(r != "badpwd"),
+                           error=None if r == "badpwd" else "9099 登录失败")
+                return out
+            st, txt = _zp_req("GET", "/api/v1/status", retry=False)
+        elif st == 0:
+            out.update(ok=False, auth="error", error="无法连接 9099：" + txt[:120])
+            return out
+        if st != 200:
+            out.update(ok=False, auth="error", error="9099 状态接口返回 " + str(st))
+            return out
+        status = _zp_j(txt)
+        st2, txt2 = _zp_req("GET", "/api/v1/telemetry/live?limit=2", retry=False)
+        tele = _zp_j(txt2)
+        samples = tele.get("samples") if isinstance(tele, dict) else None
+        sample = samples[-1] if isinstance(samples, list) and samples and isinstance(samples[-1], dict) else None
+        if sample is None and isinstance(tele, dict) and "cpu_percent" in tele:
+            sample = tele
+        stg = status.get("storage") if isinstance(status.get("storage"), dict) else {}
+
+        cpu = _zp_num(status, "cpu_percent", "cpu", "cpuLoad")
+        if cpu is None:
+            cpu = _zp_num(sample, "cpu_percent", "cpu", "cpuLoad")
+        mt = _zp_num(status, "mem_total_bytes", "memTotal", "mem_total")
+        mf = _zp_num(status, "mem_available_bytes", "memFree", "mem_available")
+        if sample is not None:
+            if mt is None:
+                mt = _zp_num(sample, "mem_total_bytes", "memTotal")
+            if mf is None:
+                mf = _zp_num(sample, "mem_available_bytes", "memFree")
+        mu = _zp_num(status, "mem_used_bytes", "memUsed")
+        if mu is None and mt is not None and mf is not None:
+            mu = max(0.0, mt - mf)
+        ff = _zp_num(stg, "plugin_free_bytes", "free_bytes", "flash_free_bytes", "flashFree")
+        if ff is None:
+            ff = _zp_num(status, "plugin_free_bytes", "flashFree")
+        ft = _zp_num(stg, "plugin_total_bytes", "total_bytes", "flash_total_bytes", "flashTotal")
+        if ft is None:
+            ft = _zp_num(status, "plugin_total_bytes", "flashTotal")
+        fu = _zp_num(stg, "plugin_installed_bytes", "used_bytes", "flashUsed")
+        if fu is None and ft is not None and ff is not None:
+            fu = max(0.0, ft - ff)
+        for k, v in (("cpu", cpu), ("memTotal", mt), ("memUsed", mu), ("memFree", mf),
+                     ("flashFree", ff), ("flashTotal", ft), ("flashUsed", fu),
+                     ("runtimeFree", _zp_num(stg, "runtime_free_bytes", "runtimeFree")),
+                     ("uptime", _zp_num(status, "uptime_seconds", "uptime"))):
+            _zp_put(out, k, v)
+        out["auth"] = "ok"
+        out["needPwd"] = False
+        out["at"] = int(time.time())
+        return out
+
+
+def api_zteplus_pwd(pwd):
+    global _ZP_OPENER
+    with ZTEPLUS["lock"]:
+        ZTEPLUS["pwd"] = str(pwd or "").strip()
+        ZTEPLUS["csrf"] = ""
+        _ZP_OPENER = urllib.request.build_opener(
+            urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+        return api_zteplus()
 
 
 def api_sysstat(force=False):
@@ -3179,7 +3502,7 @@ def bind_del(body):
 # 不需要公网 IP、不需要域名、不需要在路由器上开端口。
 
 REMOTE = {"proc": None, "url": None, "err": None, "log": [], "at": 0, "target": None}
-CF_BIN = os.path.join(BASE_DIR, "bin", "cloudflared.exe")
+CF_BIN = os.environ.get("ZTE_CF_BIN") or os.path.join(BASE_DIR, "bin", "cloudflared.exe")
 CF_URL_RE = re.compile(r"https://[a-z0-9][a-z0-9-]*\.trycloudflare\.com")
 
 
@@ -3335,9 +3658,53 @@ import lanwan
 lanwan.bind(globals())
 
 
+PORT_LIVE = {"at": 0.0, "data": None, "busy": False, "lock": threading.RLock()}
+
+
+def _port_live_refresh():
+    try:
+        v = lanwan.api_ports()
+        with PORT_LIVE["lock"]:
+            PORT_LIVE["data"] = v
+            PORT_LIVE["at"] = time.time()
+    except Exception as e:
+        with PORT_LIVE["lock"]:
+            PORT_LIVE["at"] = time.time() - 1.2   # 失败后允许快速重试，但保留上一帧
+            if PORT_LIVE["data"] is None:
+                PORT_LIVE["data"] = {
+                    "ok": False, "error": str(e), "ports": [],
+                    "wired": {"online": 0, "total": 0},
+                }
+    finally:
+        with PORT_LIVE["lock"]:
+            PORT_LIVE["busy"] = False
+
+
 def api_port_status():
-    # 前端 2 秒轮询：服务端做 1 秒合并缓存，多端同时刷也只打一次路由器
-    return _cached("portslive", 1.0, lanwan.api_ports)
+    """网口实况：先秒回上一帧，后台单飞刷新；2.2s 轮询不再把慢路由器打爆"""
+    now = time.time()
+    with PORT_LIVE["lock"]:
+        data = PORT_LIVE["data"]
+        fresh = data is not None and now - PORT_LIVE["at"] < 2.2
+        busy = PORT_LIVE["busy"]
+        if not fresh and not busy:
+            PORT_LIVE["busy"] = True
+            start = True
+        else:
+            start = False
+    if start:
+        if data is None:
+            _port_live_refresh()
+            with PORT_LIVE["lock"]:
+                return PORT_LIVE["data"]
+        threading.Thread(target=_port_live_refresh, daemon=True).start()
+    elif data is None and busy:
+        for _ in range(40):
+            time.sleep(0.05)
+            with PORT_LIVE["lock"]:
+                if PORT_LIVE["data"] is not None:
+                    return PORT_LIVE["data"]
+    return data
 
 
 def api_ports_raw():
@@ -3477,7 +3844,7 @@ class H(BaseHTTPRequestHandler):
         self.wfile.write(b)
 
     def _file(self, name, ctype):
-        p = os.path.join(BASE_DIR, name)
+        p = os.path.join(RES_DIR, name)
         if not os.path.exists(p):
             self._json({"error": "missing " + name}, 404)
             return
@@ -3556,6 +3923,9 @@ class H(BaseHTTPRequestHandler):
             return
         if p == "/api/sysinfo":
             self._json(api_sysinfo())
+            return
+        if p == "/api/zteplus":
+            self._json(api_zteplus())
             return
         if p == "/api/all":
             self._guard(api_all)
@@ -3674,6 +4044,9 @@ class H(BaseHTTPRequestHandler):
         except Exception:
             data = {}
 
+        if p == "/api/zteplusPwd":
+            self._json(api_zteplus_pwd(data.get("password", "")))
+            return
         if p == "/api/login":
             S["kick"] = None
             ok = login(data.get("password", ""), preempt=bool(data.get("preempt", True)))
@@ -3713,7 +4086,7 @@ class H(BaseHTTPRequestHandler):
             except Exception:
                 pass
             JAR.clear()
-            S.update(logged=False, token=None, error=None, pwd=None, wpwd={},
+            S.update(logged=False, token=None, sess=None, error=None, pwd=None, wpwd={},
                      kick=None, pending=None, preempt_at=0, claim=False)
             self._json({"ok": True})
             return
@@ -3787,7 +4160,7 @@ def adopt_session():
         install_cookie("SID_HTTPS_", sid)
         install_cookie("_TESTCOOKIESUPPORT_HTTPS_", "1")
     if tok:
-        S.update(logged=True, token=tok, error=None, at=time.time())
+        S.update(logged=True, token=tok, sess=tok, error=None, at=time.time())
 
 
 def main():

@@ -64,7 +64,7 @@ def _str(v):
 def _lan_devices():
     """全部登记过的终端（含离线）：OBJ_LAN_INFO_ID"""
     try:
-        txt = _f("_raw_get", "/?_type=vueData&_tag=localnet_lan_info_lua&_=%d" % _now_ms())
+        txt = _f("_raw_get", "/?_type=vueData&_tag=localnet_lan_info_lua&_=%d" % _now_ms(), timeout=4)
     except Exception:
         return [], ""
     # 注意：这里必须用 _insts —— groups() 只认 ParaName/ParaValue 包装，
@@ -104,10 +104,16 @@ def _port_of(dev, p):
     return bool(pif) and pif == cif
 
 
+_POOL = __import__("concurrent.futures", fromlist=["ThreadPoolExecutor"]).ThreadPoolExecutor(max_workers=4)
+
+
 def api_ports():
     """网口实况：每个口插不插网线、协商速率、实时流量、在用设备数、在线/离线设备"""
-    ports = _f("read_ports") or []
-    devs, err = _lan_devices()
+    # 两个独立的路由器请求并发打，串行时慢固件会把 2 秒轮询拖成 10 秒+
+    fp = _POOL.submit(lambda: _f("read_ports") or [])
+    fd = _POOL.submit(_lan_devices)
+    ports = fp.result(timeout=6)
+    devs, err = fd.result(timeout=6)
     rows = []
     for p in ports:
         acc = [d for d in devs if _port_of(d, p)]

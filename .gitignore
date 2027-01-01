@@ -8,6 +8,7 @@ android-build/*.apk
 android-build/*.apk.idsig
 android-build/*.apk.idsig
 android-build/debug.keystore
+android-build/zteplus.keystore
 android-build/test-result.txt
 android-build/sources.txt
 android-build/classes.txt
@@ -23,6 +24,12 @@ zte-router-lab/*.keep-*
 zte-router-lab/*.before-*
 android-build/*.before-*
 android-build/diag/*.class
+android-build/diag/check*.js
+android-build/diag/preview*.js
+android-build/diag/html_216_217.diff
+android-build/diag/v216/
+android-build/diag/v217/
+android-build/diag/zteplus/
 
 # --- 测试输出 ---
 android-build/diag/node_modules/
@@ -42,3 +49,11 @@ android-build/.github_token
 # --- Python 缓存 ---
 **/__pycache__/
 **/*.pyc
+
+# --- Windows 打包产物 ---
+windows-build/build/
+windows-build/dist/
+windows-build/output/
+windows-build/res/
+windows-build/ZteRouterManager.spec
+windows-build/build_*.log
