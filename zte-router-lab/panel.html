@@ -1134,7 +1134,6 @@
 
 
   /* ================= ZTE 风格首页与侧栏（对齐原厂控制面板布局） ================= */
-  .legacy-home{display:none!important}
   .topo{display:flex;align-items:flex-start;justify-content:center;padding:14px 6px 26px}
   .tp-node{flex:0 0 auto;width:132px;text-align:center;cursor:pointer;border-radius:14px;
     padding:6px 0 8px;transition:background .18s,transform .18s;-webkit-tap-highlight-color:transparent}
@@ -1223,6 +1222,17 @@
   .res-meta b{color:var(--muted);font-weight:650}
   .res-tip{font-size:12px;color:var(--muted);padding:8px 2px;line-height:1.8}
   .res-tip button{color:var(--brand);background:none;border:none;font:inherit;cursor:pointer;padding:0;text-decoration:underline}
+
+  /* 系统资源内嵌在「我的路由器」卡片中 */
+  .rt-sys{margin-top:14px;padding-top:13px;border-top:1px solid var(--line)}
+  .rt-sys-h{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
+  .rt-sys-h > span{display:inline-flex;align-items:center;font-size:12.5px;font-weight:660;color:var(--text)}
+  .rt-sys-h > span:before{content:"";width:3px;height:12px;border-radius:3px;margin-right:8px;
+    background:linear-gradient(var(--brand2),var(--brand))}
+  .rt-sys .res-item{padding:10px 12px}
+  .rt-sys .res-big{font-size:19px}
+  .rt-sys .res-bar{margin-top:8px}
+  .rt-sys .res-meta{margin-top:7px}
 
   /* 桌面：ZTE 蓝左侧导航栏（放在所有基础样式之后以覆盖玻璃 dock） */
   @media (min-width:1040px){
@@ -1382,55 +1392,7 @@
 
   <!-- 概览 -->
   <div class="page" id="pgHome">
-    <!-- 网络拓扑：互联网 ↔ 路由器 ↔ 接入设备 -->
-    <section class="topo" id="homeTopo">
-      <div class="tp-node" data-jump="net" role="button" tabindex="0" title="查看网络设置">
-        <div class="tp-circle tp-net">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round">
-            <circle cx="12" cy="12" r="9.2"/>
-            <path d="M2.8 12h18.4M12 2.8c2.6 2.6 3.9 5.8 3.9 9.2s-1.3 6.6-3.9 9.2c-2.6-2.6-3.9-5.8-3.9-9.2S9.4 5.4 12 2.8z"/>
-            <path d="M4 7.4c2.3 1.2 5 1.9 8 1.9s5.7-.7 8-1.9M4 16.6c2.3-1.2 5-1.9 8-1.9s5.7.7 8 1.9" opacity=".55"/>
-          </svg>
-        </div>
-        <b class="tp-name">互联网</b>
-        <span class="tp-pill" id="tpNetState">已连接</span>
-      </div>
-      <div class="tp-link" data-jump="net" role="button" tabindex="0" title="查看网络设置">
-        <span class="tp-rate up"><i>↑</i> <em id="tpUp">—</em></span>
-        <i class="tp-line"></i>
-        <span class="tp-rate dn"><i>↓</i> <em id="tpDown">—</em></span>
-      </div>
-      <div class="tp-node" data-jump="set" data-set="sys" role="button" tabindex="0" title="查看路由器信息">
-        <div class="tp-circle tp-router">
-          <svg viewBox="0 0 24 24" fill="currentColor">
-            <rect x="8" y="2.2" width="2.4" height="8" rx="1.1"/><rect x="13.6" y="2.2" width="2.4" height="8" rx="1.1"/>
-            <path d="M4.2 9.6h15.6c1.6 0 2.7 1.1 2.7 2.6l.3 4.2c.1 1.4-1 2.6-2.4 2.6H3.6c-1.4 0-2.5-1.2-2.4-2.6l.3-4.2c0-1.5 1.1-2.6 2.7-2.6z"/>
-            <circle cx="7" cy="14.4" r="1" fill="#fff" opacity=".85"/><circle cx="10" cy="14.4" r="1" fill="#fff" opacity=".85"/>
-          </svg>
-        </div>
-        <b class="tp-name" id="tpRouterName">中兴路由器</b>
-        <span class="tp-pill" id="tpMesh">组网：1 台</span>
-      </div>
-      <div class="tp-link tp-link2"><i class="tp-line"></i></div>
-      <div class="tp-node" data-jump="dev" role="button" tabindex="0" title="查看在线设备">
-        <div class="tp-circle tp-cli">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="2.5" y="4.5" width="13" height="9.6" rx="1.4"/><path d="M6.5 18h5"/>
-            <rect x="16.5" y="8.5" width="4.4" height="10.6" rx="1.2" fill="currentColor" stroke="none"/>
-          </svg>
-        </div>
-        <b class="tp-name">接入设备</b>
-        <span class="tp-pill" id="tpClients">接入：— 台</span>
-      </div>
-    </section>
-
-    <!-- 系统资源：CPU 负载 / 运行内存 / 可用存储，读取自 9099 ZTEPlus -->
-    <section class="card res-card" id="resCard">
-      <div class="card-h"><h2>系统资源</h2><button class="res-cfg" id="resCfg" type="button">配置 9099 密码</button></div>
-      <div id="resBody" class="res-tip">读取中…</div>
-    </section>
-
-    <section class="card legacy-home">
+    <section class="card">
       <div class="card-h"><h2>我的路由器</h2><span class="ext" id="rtModel">—</span></div>
       <div class="rtx-body">
         <div class="rtx-pic">
@@ -1474,9 +1436,14 @@
           <div class="rtx-fw" id="rtFw">—</div>
         </div>
       </div>
+      <!-- 系统资源：与我的路由器放一起（读取自 192.168.5.1:9099） -->
+      <div class="rt-sys" id="resCard">
+        <div class="rt-sys-h"><span>系统资源</span><button class="res-cfg" id="resCfg" type="button">配置 9099 密码</button></div>
+        <div id="resBody" class="res-tip">读取中…</div>
+      </div>
     </section>
 
-    <section class="hero legacy-home">
+    <section class="hero">
       <div class="hero-h">
         <span class="hero-t">外网连接</span>
         <div class="hero-tags">
@@ -1499,14 +1466,26 @@
       </div>
     </section>
 
-    <!-- 底部信息条：运行时长 / 当前时间 / 软件版本 / 序列号 -->
-    <section class="hstats" id="homeStats">
-      <div><span>运行时长</span><b id="hsUp">—</b></div>
-      <div><span>当前时间</span><b id="hsClock" class="num">—</b></div>
-      <div><span>软件版本</span><b id="hsVer">—</b></div>
-      <div><span>设备序列号</span><b id="hsSn" class="num">—</b></div>
+    <section class="card" id="portLiveCard">
+      <div class="card-h"><h2>网口实况</h2>
+        <button class="linkbtn" id="btnPlDiag" type="button" style="font-size:11px;margin-left:auto;margin-right:8px">诊断</button>
+        <span class="ext" id="plTag">—</span></div>
+      <div id="plList"><div class="empty">读取中…</div></div>
+      <div class="note" id="plNote">每 2 秒自动刷新：插没插网线、协商速率、当前流量、接了几台设备、在不在线。</div>
+      <pre id="plDiag" class="hidden" style="margin:10px 0 0;padding:11px;border-radius:12px;background:var(--soft);
+        font-size:10.5px;line-height:1.5;color:var(--muted);white-space:pre-wrap;word-break:break-all;
+        max-height:260px;overflow:auto"></pre>
     </section>
 
+    <section class="card">
+      <div class="card-h"><h2>连接详情</h2><span class="ext" id="runTime">—</span></div>
+      <div class="kv">
+        <div><div class="k">宽带账号</div><div class="v" id="wanUser">—</div></div>
+        <div><div class="k">协商速率</div><div class="v" id="wanSpeed">—</div></div>
+        <div><div class="k">局域网网关</div><div class="v num" id="lanIp">—</div></div>
+        <div><div class="k">在线时长</div><div class="v" id="wanUptime">—</div></div>
+      </div>
+    </section>
   </div>
 
   <!-- Wi-Fi -->
@@ -1755,25 +1734,6 @@
       <div class="set-item">
         <button class="set-row" type="button"><span>端口与连接</span><i>›</i></button>
         <div class="set-panel hidden">
-          <section class="card" id="portLiveCard">
-                <div class="card-h"><h2>网口实况</h2>
-                  <button class="linkbtn" id="btnPlDiag" type="button" style="font-size:11px;margin-left:auto;margin-right:8px">诊断</button>
-                  <span class="ext" id="plTag">—</span></div>
-                <div id="plList"><div class="empty">读取中…</div></div>
-                <div class="note" id="plNote">每 2 秒自动刷新：插没插网线、协商速率、当前流量、接了几台设备、在不在线。</div>
-                <pre id="plDiag" class="hidden" style="margin:10px 0 0;padding:11px;border-radius:12px;background:var(--soft);
-                  font-size:10.5px;line-height:1.5;color:var(--muted);white-space:pre-wrap;word-break:break-all;
-                  max-height:260px;overflow:auto"></pre>
-              </section>
-          <section class="card">
-                <div class="card-h"><h2>连接详情</h2><span class="ext" id="runTime">—</span></div>
-                <div class="kv">
-                  <div><div class="k">宽带账号</div><div class="v" id="wanUser">—</div></div>
-                  <div><div class="k">协商速率</div><div class="v" id="wanSpeed">—</div></div>
-                  <div><div class="k">局域网网关</div><div class="v num" id="lanIp">—</div></div>
-                  <div><div class="k">在线时长</div><div class="v" id="wanUptime">—</div></div>
-                </div>
-              </section>
         </div>
       </div>
       <div class="set-item">
@@ -1806,25 +1766,25 @@
 
   <nav class="dock">
     <span class="dock-pill" aria-hidden="true"></span>
-    <button data-tab="home"  class="on">
+    <button data-tab="home" class="on">
       <svg viewBox="0 0 24 24"><path d="M3.5 10.6 12 3.8l8.5 6.8V20a.8.8 0 0 1-.8.8h-4.4v-6h-6.6v6H4.3a.8.8 0 0 1-.8-.8z"/></svg>
-      <span>主页</span>
-    </button>
-    <button data-tab="wifi">
-      <svg viewBox="0 0 24 24"><path d="M2.6 8.6a15 15 0 0 1 18.8 0"/><path d="M5.8 12.2a10 10 0 0 1 12.4 0"/><path d="M9 15.8a5 5 0 0 1 6 0"/><circle cx="12" cy="19" r="1.1" fill="currentColor" stroke="none"/></svg>
-      <span>Wi-Fi</span>
+      <span>概览</span>
     </button>
     <button data-tab="net">
       <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.6"/><path d="M3.4 12h17.2"/><path d="M12 3.4c2.4 2.4 3.6 5.4 3.6 8.6s-1.2 6.2-3.6 8.6c-2.4-2.4-3.6-5.4-3.6-8.6S9.6 5.8 12 3.4z"/></svg>
       <span>网络</span>
     </button>
+    <button data-tab="wifi">
+      <svg viewBox="0 0 24 24"><path d="M2.6 8.6a15 15 0 0 1 18.8 0"/><path d="M5.8 12.2a10 10 0 0 1 12.4 0"/><path d="M9 15.8a5 5 0 0 1 6 0"/><circle cx="12" cy="19" r="1.1" fill="currentColor" stroke="none"/></svg>
+      <span>WiFi 设置</span>
+    </button>
     <button data-tab="dev">
       <svg viewBox="0 0 24 24"><rect x="3.2" y="4.2" width="11.2" height="9.2" rx="1.6"/><path d="M6.6 19.6h5.2"/><rect x="16.6" y="9.8" width="4.2" height="10" rx="1.4"/></svg>
-      <span>接入设备</span>
+      <span>在线设备</span>
     </button>
     <button data-tab="set">
       <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.1"/><path d="M12 3.2v2.2M12 18.6v2.2M4.8 12H2.6M21.4 12h-2.2M6.9 6.9 5.3 5.3M18.7 18.7l-1.6-1.6M17.1 6.9l1.6-1.6M5.3 18.7l1.6-1.6"/></svg>
-      <span>系统</span>
+      <span>系统设置</span>
     </button>
   </nav>
 </div>
