@@ -2086,6 +2086,148 @@ def read_ports():
     return out
 
 
+# ---------- ZTEPlus（9099）系统资源：CPU 负载 / 运行内存 / 可用存储空间 ----------
+ZTEPLUS_BASE = "http://192.168.5.1:9099"
+ZTEPLUS = {"pwd": "", "csrf": "", "lock": threading.RLock()}
+_ZP_OPENER = urllib.request.build_opener(
+    urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+
+
+def _zp_req(method, path, body=None, retry=True):
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    headers = {"Accept": "application/json, text/plain, */*", "Cache-Control": "no-store"}
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    if ZTEPLUS["csrf"] and method != "GET":
+        headers["X-CSRF-Token"] = ZTEPLUS["csrf"]
+    r = urllib.request.Request(ZTEPLUS_BASE + path, data=data, headers=headers, method=method)
+    try:
+        resp = _ZP_OPENER.open(r, timeout=6)
+        return resp.status, resp.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode("utf-8", "replace")
+    except Exception as e:
+        return 0, str(e)
+
+
+def _zp_j(txt):
+    try:
+        return json.loads(txt)
+    except Exception:
+        return {}
+
+
+def _zp_login():
+    ZTEPLUS["csrf"] = ""
+    st, txt = _zp_req("POST", "/api/v1/auth/login",
+                      {"password": ZTEPLUS["pwd"], "remember": "30d"}, retry=False)
+    if st == 0:
+        return "error"
+    if st != 200:
+        j = _zp_j(txt)
+        return "badpwd" if (st == 401 or j.get("error") in
+                            ("invalid_credentials", "setup_required")) else "error"
+    j = _zp_j(txt)
+    if j.get("csrf_token"):
+        ZTEPLUS["csrf"] = j["csrf_token"]
+    st, txt = _zp_req("GET", "/api/v1/auth/state", retry=False)
+    j = _zp_j(txt)
+    if j.get("csrf_token"):
+        ZTEPLUS["csrf"] = j["csrf_token"]
+    return "ok" if j.get("authenticated") else "error"
+
+
+def _zp_num(d, *keys):
+    if not isinstance(d, dict):
+        return None
+    for k in keys:
+        if k in d and d[k] is not None:
+            try:
+                return float(d[k])
+            except Exception:
+                pass
+    return None
+
+
+def _zp_put(out, k, v):
+    if v is not None:
+        out[k] = int(v) if abs(v - round(v)) < 0.0001 else v
+
+
+def api_zteplus():
+    with ZTEPLUS["lock"]:
+        out = {"ok": True, "configured": bool(ZTEPLUS["pwd"]),
+               "source": ZTEPLUS_BASE + "/api/v1/status"}
+        if not ZTEPLUS["pwd"]:
+            out.update(needPwd=True, auth="needpwd")
+            return out
+        st, txt = _zp_req("GET", "/api/v1/status")
+        if st == 401:
+            r = _zp_login()
+            if r != "ok":
+                out.update(auth=r, needPwd=(r == "badpwd"),
+                           ok=(r != "badpwd"),
+                           error=None if r == "badpwd" else "9099 登录失败")
+                return out
+            st, txt = _zp_req("GET", "/api/v1/status", retry=False)
+        elif st == 0:
+            out.update(ok=False, auth="error", error="无法连接 9099：" + txt[:120])
+            return out
+        if st != 200:
+            out.update(ok=False, auth="error", error="9099 状态接口返回 " + str(st))
+            return out
+        status = _zp_j(txt)
+        st2, txt2 = _zp_req("GET", "/api/v1/telemetry/live?limit=2", retry=False)
+        tele = _zp_j(txt2)
+        samples = tele.get("samples") if isinstance(tele, dict) else None
+        sample = samples[-1] if isinstance(samples, list) and samples and isinstance(samples[-1], dict) else None
+        if sample is None and isinstance(tele, dict) and "cpu_percent" in tele:
+            sample = tele
+        stg = status.get("storage") if isinstance(status.get("storage"), dict) else {}
+
+        cpu = _zp_num(status, "cpu_percent", "cpu", "cpuLoad")
+        if cpu is None:
+            cpu = _zp_num(sample, "cpu_percent", "cpu", "cpuLoad")
+        mt = _zp_num(status, "mem_total_bytes", "memTotal", "mem_total")
+        mf = _zp_num(status, "mem_available_bytes", "memFree", "mem_available")
+        if sample is not None:
+            if mt is None:
+                mt = _zp_num(sample, "mem_total_bytes", "memTotal")
+            if mf is None:
+                mf = _zp_num(sample, "mem_available_bytes", "memFree")
+        mu = _zp_num(status, "mem_used_bytes", "memUsed")
+        if mu is None and mt is not None and mf is not None:
+            mu = max(0.0, mt - mf)
+        ff = _zp_num(stg, "plugin_free_bytes", "free_bytes", "flash_free_bytes", "flashFree")
+        if ff is None:
+            ff = _zp_num(status, "plugin_free_bytes", "flashFree")
+        ft = _zp_num(stg, "plugin_total_bytes", "total_bytes", "flash_total_bytes", "flashTotal")
+        if ft is None:
+            ft = _zp_num(status, "plugin_total_bytes", "flashTotal")
+        fu = _zp_num(stg, "plugin_installed_bytes", "used_bytes", "flashUsed")
+        if fu is None and ft is not None and ff is not None:
+            fu = max(0.0, ft - ff)
+        for k, v in (("cpu", cpu), ("memTotal", mt), ("memUsed", mu), ("memFree", mf),
+                     ("flashFree", ff), ("flashTotal", ft), ("flashUsed", fu),
+                     ("runtimeFree", _zp_num(stg, "runtime_free_bytes", "runtimeFree")),
+                     ("uptime", _zp_num(status, "uptime_seconds", "uptime"))):
+            _zp_put(out, k, v)
+        out["auth"] = "ok"
+        out["needPwd"] = False
+        out["at"] = int(time.time())
+        return out
+
+
+def api_zteplus_pwd(pwd):
+    global _ZP_OPENER
+    with ZTEPLUS["lock"]:
+        ZTEPLUS["pwd"] = str(pwd or "").strip()
+        ZTEPLUS["csrf"] = ""
+        _ZP_OPENER = urllib.request.build_opener(
+            urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+        return api_zteplus()
+
+
 def api_sysstat(force=False):
     """概览用：CPU 负载、内存占用、每个网口是否插线"""
     now = time.time()
@@ -3701,6 +3843,9 @@ class H(BaseHTTPRequestHandler):
         if p == "/api/sysinfo":
             self._json(api_sysinfo())
             return
+        if p == "/api/zteplus":
+            self._json(api_zteplus())
+            return
         if p == "/api/all":
             self._guard(api_all)
             return
@@ -3818,6 +3963,9 @@ class H(BaseHTTPRequestHandler):
         except Exception:
             data = {}
 
+        if p == "/api/zteplusPwd":
+            self._json(api_zteplus_pwd(data.get("password", "")))
+            return
         if p == "/api/login":
             S["kick"] = None
             ok = login(data.get("password", ""), preempt=bool(data.get("preempt", True)))

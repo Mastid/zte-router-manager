@@ -75,6 +75,8 @@ async function api(path, opts) {
     else if (path.indexOf('/api/ports') === 0) raw = await zcall('ports');
     else if (path.indexOf('/api/dualwan') === 0) raw = await zcall(o.method === 'POST' ? 'dualwanset' : 'dualwan', o.body || '{}');
     else if (path.indexOf('/api/adminpwd') === 0) raw = await zcall('adminpwd', o.body || '{}');
+    else if (path === '/api/zteplus') raw = await zcall('zteplus');
+    else if (path === '/api/zteplusPwd') raw = await zcall('zteplusPwd', o.body || '{}');
     else if (path.indexOf('/api/port') === 0) {
       let nm = '';
       (path.split('?')[1] || '').split('&').forEach(function (kv) {

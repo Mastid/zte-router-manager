@@ -1185,6 +1185,21 @@
   .hstats > div:last-child{border-right:none}
   .hstats span{display:block;font-size:11px;color:var(--faint);margin-bottom:5px}
   .hstats b{font-size:13px;font-weight:500;color:var(--text);white-space:nowrap}
+  /* 系统资源（9099 ZTEPlus：CPU / 运行内存 / 可用存储） */
+  .res-card{padding:14px 16px}
+  .res-card .card-h{margin-bottom:12px}
+  .res-cfg{background:none;border:none;color:var(--brand);font:inherit;font-size:11.5px;cursor:pointer;padding:2px 4px}
+  .res-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+  .res-item{background:var(--soft);border:1px solid var(--line);border-radius:10px;padding:10px 12px;min-width:0}
+  .res-item .k{font-size:11px;color:var(--faint);display:flex;align-items:center;justify-content:space-between;gap:6px}
+  .res-item .k b{font-size:13px;color:var(--text);font-weight:650;white-space:nowrap}
+  .res-bar{height:5px;border-radius:3px;background:var(--line);overflow:hidden;margin:8px 0 7px}
+  .res-bar i{display:block;height:100%;border-radius:3px;background:var(--brand);transition:width .3s}
+  .res-bar i.amber{background:var(--warn)}
+  .res-bar i.red{background:var(--err)}
+  .res-note{font-size:10.5px;color:var(--muted);line-height:1.5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .res-tip{font-size:12px;color:var(--muted);padding:8px 2px;line-height:1.8}
+  .res-tip button{color:var(--brand);background:none;border:none;font:inherit;cursor:pointer;padding:0;text-decoration:underline}
 
   /* 桌面：ZTE 蓝左侧导航栏（放在所有基础样式之后以覆盖玻璃 dock） */
   @media (min-width:1040px){
@@ -1214,7 +1229,7 @@
     .dock button.on,.dock button.on:hover{background:none;color:#1877e0;font-weight:700}
     .dock button.on svg{transform:none}
     .dock button:hover{background:rgba(255,255,255,.13);color:#fff}
-    .page > .topo,.page > .wifi-hero,.page > .hstats{grid-column:1/-1}
+    .page > .topo,.page > .wifi-hero,.page > .hstats,.page > #resCard{grid-column:1/-1}
     .topo{padding:8px 6px 22px}
     .hstats{margin-top:2px}
   }
@@ -1239,6 +1254,7 @@
     .wh-v{min-width:0;max-width:168px;font-size:12.5px}
     .hstats{flex-wrap:wrap;gap:12px 0}
     .hstats > div{flex:0 0 50%;max-width:none;border-right:none}
+    .res-grid{grid-template-columns:1fr;gap:9px}
   }
 
 
@@ -1475,6 +1491,12 @@
       <div><span>当前时间</span><b id="hsClock" class="num">—</b></div>
       <div><span>软件版本</span><b id="hsVer">—</b></div>
       <div><span>设备序列号</span><b id="hsSn" class="num">—</b></div>
+    </section>
+
+    <!-- 系统资源：CPU 负载 / 运行内存 / 可用存储，读取自 9099 ZTEPlus -->
+    <section class="card res-card" id="resCard">
+      <div class="card-h"><h2>系统资源</h2><button class="res-cfg" id="resCfg" type="button">配置 9099 密码</button></div>
+      <div id="resBody" class="res-tip">读取中…</div>
     </section>
   </div>
 
@@ -2921,6 +2943,94 @@ function renderSys(d) {
   SYS_PORTS = d.ports || [];
 }
 
+// ================= 系统资源（读取 9099 ZTEPlus：CPU / 运行内存 / 可用存储） =================
+let RES_BUSY = false;
+
+function resBytes(v) {
+  if (v == null || !isFinite(Number(v)) || Number(v) < 0) return '—';
+  let n = Number(v), u = 'B';
+  if (n >= 1024 * 1024 * 1024) { n /= 1024 * 1024 * 1024; u = 'GB'; }
+  else if (n >= 1024 * 1024) { n /= 1024 * 1024; u = 'MB'; }
+  else if (n >= 1024) { n /= 1024; u = 'KB'; }
+  return (n >= 100 ? n.toFixed(0) : n.toFixed(n >= 10 ? 1 : 2)) + ' ' + u;
+}
+function resTone(p) { return p >= 90 ? 'red' : p >= 70 ? 'amber' : ''; }
+function resBar(p) {
+  return '<div class="res-bar"><i class="' + resTone(p || 0) +
+    '" style="width:' + (p == null ? 0 : Math.max(0, Math.min(100, p)).toFixed(1)) + '%"></i></div>';
+}
+function resPct(p) { return p == null ? '—' : p.toFixed(1) + '%'; }
+
+function renderZtePlus(d) {
+  const box = $('#resBody'), cfg = $('#resCfg');
+  if (!box || !cfg) return;
+  cfg.textContent = (d && d.configured) ? '重设 9099 密码' : '配置 9099 密码';
+  const tip = (msg) => {
+    box.className = 'res-tip';
+    box.innerHTML = '<div>' + msg + '<br><button type="button" id="resSetPwd">点此设置 9099 密码</button></div>';
+    const b = $('#resSetPwd');
+    if (b) b.onclick = askZtePlusPwd;
+  };
+  if (!d || d.needPwd) { tip('从 192.168.5.1:9099 读取系统资源，请先设置 ZTEPlus 面板密码。'); return; }
+  if (d.auth === 'badpwd') { tip('9099 面板密码不正确，请重新输入。'); return; }
+  if (d.ok === false || d.auth === 'error' || (d.cpu == null && d.memTotal == null && d.flashFree == null)) {
+    tip('9099 暂时读不到数据（' + esc(d.error || d.auth || '无响应') + '）。'); return;
+  }
+  const cpu = d.cpu == null ? null : Number(d.cpu);
+  const mt = d.memTotal == null ? null : Number(d.memTotal);
+  const mu = d.memUsed == null ? null : Number(d.memUsed);
+  const mf = d.memFree == null ? null : Number(d.memFree);
+  const mp = (mt && mu != null) ? mu / mt * 100 : null;
+  const ff = d.flashFree == null ? null : Number(d.flashFree);
+  const ft = d.flashTotal == null ? null : Number(d.flashTotal);
+  const fu = d.flashUsed == null ? null : Number(d.flashUsed);
+  const fp = (ft && fu != null) ? fu / ft * 100 : null;
+  box.className = 'res-grid';
+  box.innerHTML =
+    '<div class="res-item"><div class="k"><span>CPU 负载</span><b>' + resPct(cpu) + '</b></div>' + resBar(cpu) +
+      '<div class="res-note">实时处理器占用</div></div>' +
+    '<div class="res-item"><div class="k"><span>运行内存</span><b>' + resPct(mp) + '</b></div>' + resBar(mp) +
+      '<div class="res-note">最大 ' + resBytes(mt) + ' · 已用 ' + resBytes(mu) + ' · 剩余 ' + resBytes(mf) + '</div></div>' +
+    '<div class="res-item"><div class="k"><span>可用存储空间</span><b>' + resBytes(ff) + '</b></div>' + resBar(fp) +
+      '<div class="res-note">已用 ' + resBytes(fu) + ' / 共 ' + resBytes(ft) +
+        (d.runtimeFree != null ? ' · /tmp 余 ' + resBytes(d.runtimeFree) : '') + '</div></div>';
+}
+
+async function loadZtePlus() {
+  if (RES_BUSY) return;
+  RES_BUSY = true;
+  try {
+    const { data } = await api('/api/zteplus');
+    renderZtePlus(data || {});
+  } catch (e) {
+    renderZtePlus({ ok: false, error: '无法连接 9099' });
+  } finally {
+    RES_BUSY = false;
+  }
+}
+
+async function askZtePlusPwd() {
+  const pwd = window.prompt('请输入 ZTEPlus（192.168.5.1:9099）面板密码：', '');
+  if (pwd == null) return;
+  const p = String(pwd).trim();
+  if (!p) { toast('密码不能为空'); return; }
+  try {
+    const { data } = await api('/api/zteplusPwd', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: p }),
+    });
+    if (data && data.ok === false) { toast(data.error || '保存失败'); return; }
+    toast('已保存 9099 密码，正在读取…');
+    await loadZtePlus();
+  } catch (e) { toast('保存失败'); }
+}
+$('#resCfg').onclick = askZtePlusPwd;
+setInterval(function () {
+  try {
+    if (TAB === 'home' && !$('#viewMain').classList.contains('hidden')) loadZtePlus();
+  } catch (e) {}
+}, 30000);
+
 // ---------- 网口详情：WAN 看连接的网络，LAN 看接在上面的设备 ----------
 let SYS_PORTS = [];
 
@@ -4216,6 +4326,7 @@ async function load(silent) {
     }
     if (data.error) throw new Error(data.error);
     hideRecon();
+    loadZtePlus();
     render(data);
   } catch (e) {
     console.error(e);
@@ -4410,6 +4521,7 @@ function go(tab) {
   if (tab === 'net') { loadSecurity(); loadLan(); loadMesh(); loadFw(); }
   if (tab === 'home') {
     startNetLive();                                   // 首页拓扑：外网速率 1 秒实时刷新
+    loadZtePlus();                                    // 系统资源：CPU / 内存 / 可用存储（9099）
   } else {
     stopNetLive();
   }

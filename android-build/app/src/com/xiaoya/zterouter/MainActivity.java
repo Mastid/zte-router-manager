@@ -44,6 +44,7 @@ public class MainActivity extends Activity {
 
     private WebView web;
     private ZteClient client;
+    private ZtePlusClient plus;
     private SharedPreferences prefs;
     private long appStartMs;
 
@@ -64,6 +65,7 @@ public class MainActivity extends Activity {
         // 页面问 /api/state 时会自动校验并静默重登，不用用户再输密码。
         client.importSession(prefs.getString("session", ""));
         client.setSavedPwd(unpack(prefs.getString("pwd", "")));
+        plus = new ZtePlusClient(unpack(prefs.getString("zteplus_pwd", "")));
 
         web = new WebView(this);
         web.setBackgroundColor(isNight() ? 0xFF0C1219 : 0xFFF4F6FA);
@@ -386,7 +388,8 @@ public class MainActivity extends Activity {
                     return;
                 }
                 if ("state".equals(method) || "diag".equals(method)
-                        || "sysinfo".equals(method) || "theme".equals(method)) {
+                        || "sysinfo".equals(method) || "theme".equals(method)
+                        || "zteplus".equals(method) || "zteplusPwd".equals(method)) {
                     return;
                 }
                 if ("login".equals(method)) {
@@ -422,6 +425,18 @@ public class MainActivity extends Activity {
             if ("lanSet".equals(method)) return client.lanSetJson(arg);
             if ("bind".equals(method)) return client.bindJson(arg);
             if ("sysStat".equals(method)) return client.sysStatJson();
+            if ("zteplus".equals(method)) return plus.json();
+            if ("zteplusPwd".equals(method)) {
+                String pwd = "";
+                try {
+                    JSONObject o = new JSONObject(arg == null ? "{}" : arg);
+                    pwd = o.optString("password", "").trim();
+                } catch (Exception ignored) {
+                }
+                plus.setPassword(pwd);
+                prefs.edit().putString("zteplus_pwd", pack(pwd)).apply();
+                return plus.json();
+            }
             if ("net".equals(method)) return client.netJson();
             if ("port".equals(method)) return client.portJson(arg);
             if ("wifimgr".equals(method)) return client.wifiMgrJson();
