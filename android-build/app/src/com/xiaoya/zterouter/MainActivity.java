@@ -51,7 +51,7 @@ public class MainActivity extends Activity {
 
     private WebView web;
     private WebView plusWeb;
-    private LinearLayout plusTop;
+    private LinearLayout plusTop, plusWrap;
     private FrameLayout root;
     private boolean plusShown = false;
     private ZteClient client;
@@ -124,7 +124,7 @@ public class MainActivity extends Activity {
         root = new FrameLayout(this);
         root.addView(web, new FrameLayout.LayoutParams(-1, -1));
 
-        LinearLayout plusWrap = new LinearLayout(this);
+        plusWrap = new LinearLayout(this);
         plusWrap.setOrientation(LinearLayout.VERTICAL);
         plusWrap.setVisibility(View.GONE);
 
@@ -163,7 +163,7 @@ public class MainActivity extends Activity {
         plusTop.addView(pwdBtn);
 
         plusWeb = new WebView(this);
-        plusWeb.setBackgroundColor(0xFFF4F6FA);
+        plusWeb.setBackgroundColor(isNight() ? 0xFF0C1219 : 0xFFF4F6FA);
         WebSettings ps = plusWeb.getSettings();
         ps.setJavaScriptEnabled(true);
         ps.setDomStorageEnabled(true);
@@ -173,7 +173,45 @@ public class MainActivity extends Activity {
         ps.setUseWideViewPort(true);
         ps.setLoadWithOverviewMode(false);
         ps.setTextZoom(100);
-        plusWeb.setWebViewClient(new WebViewClient());
+        ps.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+        try {
+            CookieManager.getInstance().setAcceptThirdPartyCookies(plusWeb, true);
+        } catch (Throwable ignored) {
+        }
+        plusWeb.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onReceivedError(WebView v, int code, String desc, String failingUrl) {
+                showPlusError("加载失败 (" + code + ") " + desc + "\n" + failingUrl);
+            }
+
+            @Override
+            public void onReceivedHttpError(WebView v, android.webkit.WebResourceRequest req,
+                                            android.webkit.WebResourceResponse resp) {
+                if (req != null && req.isForMainFrame() && resp != null) {
+                    showPlusError("HTTP " + resp.getStatusCode() + " " + req.getUrl());
+                }
+            }
+
+            @Override
+            public void onPageFinished(final WebView v, String url) {
+                if (url == null || !url.startsWith(ZtePlusClient.baseUrl())) return;
+                v.postDelayed(new Runnable() {
+                    public void run() {
+                        if (!plusShown) return;
+                        v.evaluateJavascript(
+                                "(function(){var t=(document.body&&document.body.innerText||'').trim();"
+                                        + "return (t.length<2)?'blank':'ok';})()",
+                                new ValueCallback<String>() {
+                                    public void onReceiveValue(String val) {
+                                        if ("\"blank\"".equals(val)) {
+                                            showPlusError("9099 页面脚本未执行（本机 WebView 版本过旧或静态资源加载失败）");
+                                        }
+                                    }
+                                });
+                    }
+                }, 1800);
+            }
+        });
         plusWeb.setWebChromeClient(new Chrome());
         plusWeb.setDownloadListener(new android.webkit.DownloadListener() {
             public void onDownloadStart(String url, String ua, String cd, String mime, long len) {
@@ -205,10 +243,30 @@ public class MainActivity extends Activity {
         return b;
     }
 
+    /** 9099 页面加载失败时给出可读提示，避免静默白屏 */
+    private void showPlusError(String msg) {
+        try {
+            String safe = msg == null ? "" : msg.replace("\\", "\\\\").replace("\"", "\\\"")
+                    .replace("<", "&lt;").replace(">", "&gt;").replace("\n", "<br>");
+            String html = "<!doctype html><meta charset='utf-8'>"
+                    + "<body style='margin:0;padding:24px;background:#f4f6fa;color:#333;"
+                    + "font:14px/1.7 sans-serif'>"
+                    + "<div style='font-size:17px;font-weight:bold;color:#1573d8;margin-bottom:12px'>"
+                    + "ZTEPlus 面板加载失败</div>"
+                    + "<div>" + safe + "</div>"
+                    + "<div style='margin-top:14px;color:#777'>可点顶部「密码」重新设置 9099 面板密码，或点「刷新」重试；"
+                    + "确认手机连的是路由器 Wi-Fi，且浏览器能打开 http://192.168.5.1:9099/</div></body>";
+            plusWeb.loadDataWithBaseURL(ZtePlusClient.baseUrl() + "/", html, "text/html", "UTF-8", null);
+        } catch (Throwable ignored) {
+        }
+    }
+
     /** 把 ZtePlusClient 的会话 Cookie 注入 WebView，再打开 9099 完整面板 */
     private void openPlusPage() {
         plusShown = true;
         web.setVisibility(View.GONE);
+        // 父容器必须一起放开，否则里面两个子 View 都不可见，整屏发白
+        plusWrap.setVisibility(View.VISIBLE);
         plusTop.setVisibility(View.VISIBLE);
         plusWeb.setVisibility(View.VISIBLE);
         plusWeb.stopLoading();
@@ -222,18 +280,27 @@ public class MainActivity extends Activity {
                         try {
                             CookieManager cm = CookieManager.getInstance();
                             cm.setAcceptCookie(true);
+                            String base = ZtePlusClient.baseUrl() + "/";
+                            // 清掉旧会话 Cookie，避免过期 Cookie 覆盖新登录态
+                            String old = cm.getCookie(base);
+                            if (old != null && !old.isEmpty()) {
+                                for (String pair : old.split(";")) {
+                                    String p = pair.trim();
+                                    int eq = p.indexOf('=');
+                                    if (eq > 0) cm.setCookie(base, p.substring(0, eq).trim() + "=; Max-Age=0");
+                                }
+                            }
                             if (ck != null && !ck.isEmpty()) {
-                                String base = ZtePlusClient.baseUrl() + "/";
                                 for (String pair : ck.split(";")) {
                                     String p = pair.trim();
                                     int eq = p.indexOf('=');
                                     if (eq > 0) cm.setCookie(base, p.substring(0, eq).trim() + "=" + p.substring(eq + 1).trim());
                                 }
-                                cm.flush();
                             }
+                            cm.flush();
                             plusWeb.loadUrl(ZtePlusClient.baseUrl() + "/");
                         } catch (Throwable t) {
-                            plusWeb.loadUrl(ZtePlusClient.baseUrl() + "/");
+                            showPlusError(String.valueOf(t));
                         }
                     }
                 });
@@ -244,6 +311,7 @@ public class MainActivity extends Activity {
     private void closePlusPage() {
         plusShown = false;
         plusWeb.stopLoading();
+        plusWrap.setVisibility(View.GONE);
         plusTop.setVisibility(View.GONE);
         plusWeb.setVisibility(View.GONE);
         web.setVisibility(View.VISIBLE);
@@ -313,6 +381,7 @@ public class MainActivity extends Activity {
             // 页面自己判断是"跟随系统"还是手动指定，这里只负责通知
             web.evaluateJavascript("window.__sysTheme && window.__sysTheme()", null);
         }
+        if (plusWeb != null) plusWeb.setBackgroundColor(dark ? 0xFF0C1219 : 0xFFF4F6FA);
     }
 
     private boolean isNight() {
