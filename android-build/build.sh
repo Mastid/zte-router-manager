@@ -22,7 +22,7 @@ mkdir -p "$OUT/gen" "$OUT/classes" "$OUT/dex"
   --manifest "$APP/AndroidManifest.xml" -A "$APP/assets" \
   --java "$OUT/gen" --auto-add-overlay \
   --min-sdk-version 21 --target-sdk-version 34 \
-  --version-code 77 --version-name "3.1.0" \
+  --version-code 78 --version-name "3.2.0" \
   "$OUT/res.zip"
 
 echo "== 2. 编译 Java =="

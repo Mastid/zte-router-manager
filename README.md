@@ -74,7 +74,7 @@ windows-build/
 
 ### 2. Android 手机端（APK）
 
-内置 WebView 加载面板页面，直连路由器；版本随主版本号迭代（当前 **v2.16.0**）。
+内置 WebView 加载面板页面，直连路由器，应用名 **ZTEPlus**，内置 9099 系统资源面板；当前版本 **v3.2.0**。
 
 - 构建脚本：`android-build/build.sh`（无 Gradle，纯 `aapt2 + javac + d8 + apksigner`）
 - 需要本地 JDK 17 与 Android SDK build-tools / platform-34（路径见 `.gitignore`，不入库）
@@ -134,5 +134,5 @@ windows-build/
 
 ## 六、版本
 
-- 主版本（面板 / APK / NAS）：**v2.16.0**，更新见 [`CHANGELOG.md`](CHANGELOG.md)
+- 主版本（面板 / APK / NAS）：**v3.2.0**，更新见 [`CHANGELOG.md`](CHANGELOG.md)
 - Windows 桌面版：**v1.0.0**（独立版本线）
