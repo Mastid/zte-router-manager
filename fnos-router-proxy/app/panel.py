@@ -1878,6 +1878,37 @@ def _sys_log(tag, txt):
         pass
 
 
+def _flatten(o, out, prefix=""):
+    if isinstance(o, dict):
+        for k, v in o.items():
+            _flatten(v, out, k)
+    elif isinstance(o, list):
+        for v in o:
+            _flatten(v, out, prefix)
+    else:
+        if prefix and prefix not in out:
+            out[prefix] = "" if o is None else str(o).strip()
+
+
+def _kv_pairs(text):
+    """把 XML（Instance/ParaName 或直接字段）或 JSON 摊平成 {字段名: 值}"""
+    out = {}
+    for inst in re.findall(r"<Instance>(.*?)</Instance>", text, re.S):
+        names = re.findall(r"<ParaName>(.*?)</ParaName>", inst, re.S)
+        vals = re.findall(r"<ParaValue>(.*?)</ParaValue>", inst, re.S)
+        for k, v in zip(names, vals):
+            out.setdefault(k.strip(), html.unescape(v).strip())
+    for k, v in re.findall(r"<([A-Za-z0-9_]+)>([^<]*)</\1>", text, re.S):
+        out.setdefault(k, html.unescape(v).strip())
+    t = text.lstrip()
+    if t.startswith("{") or t.startswith("["):
+        try:
+            _flatten(json.loads(t), out)
+        except Exception:
+            pass
+    return out
+
+
 def _pct_pick(d, keys):
     """在摊平的字段里挑出百分比数值（0~100），返回 (值, 字段名)"""
     best = None
