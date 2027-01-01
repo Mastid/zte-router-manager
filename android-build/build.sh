@@ -11,22 +11,21 @@ APP="$ROOT/app"
 export JAVA_HOME="$(cygpath -w "$ROOT/jdk-17.0.2")"
 export PATH="$ROOT/jdk-17.0.2/bin:$PATH"
 
-echo "== 0. 从 panel.html 重新生成内置页面（必须先于打包，否则 APK 里是旧界面）=="
-python "$ROOT/make_assets.py"
+echo "== 0. 纯 9099 壳：不生成、不打包原厂后台页面 =="
 
 echo "== 1. 资源编译 =="
 rm -rf "$OUT"
 mkdir -p "$OUT/gen" "$OUT/classes" "$OUT/dex"
 "$BT/aapt2" compile --dir "$APP/res" -o "$OUT/res.zip"
 "$BT/aapt2" link -o "$OUT/app.unsigned.apk" -I "$PLATFORM" \
-  --manifest "$APP/AndroidManifest.xml" -A "$APP/assets" \
+  --manifest "$APP/AndroidManifest.xml" \
   --java "$OUT/gen" --auto-add-overlay \
   --min-sdk-version 21 --target-sdk-version 34 \
-  --version-code 72 --version-name "2.18.1" \
+  --version-code 73 --version-name "2.19.0" \
   "$OUT/res.zip"
 
-echo "== 2. 编译 Java =="
-find app/src out/gen -name "*.java" > "$OUT/sources.txt"
+echo "== 2. 编译 Java（仅 9099 壳，不含原厂 ZteClient）=="
+find app/src/com/xiaoya/zterouter out/gen -name "*.java" > "$OUT/sources.txt"
 "$JDK/javac" -encoding UTF-8 -nowarn -source 8 -target 8 \
   -classpath "$PLATFORM" -d "$OUT/classes" @"$OUT/sources.txt"
 
@@ -48,9 +47,9 @@ if [ ! -f "$ROOT/debug.keystore" ]; then
     -keyalg RSA -keysize 2048 -validity 10000
 fi
 "$BT/apksigner.bat" sign --ks "$ROOT/debug.keystore" --ks-pass pass:android \
-  --key-pass pass:android --out "$ROOT/ZTE-RouterManager-v2.18.1.apk" \
+  --key-pass pass:android --out "$ROOT/ZTE-RouterManager-v2.19.0.apk" \
   "$OUT/app.aligned.apk"
-"$BT/apksigner.bat" verify "$ROOT/ZTE-RouterManager-v2.18.1.apk"
+"$BT/apksigner.bat" verify "$ROOT/ZTE-RouterManager-v2.19.0.apk"
 
-ls -la "$ROOT/ZTE-RouterManager-v2.18.1.apk"
+ls -la "$ROOT/ZTE-RouterManager-v2.19.0.apk"
 echo "== 构建完成 =="
