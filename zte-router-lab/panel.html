@@ -6025,6 +6025,7 @@ async function runSpeed() {
     loadFw();                         // 安全防护（防火墙/防攻击/安全日志）
     startNetLive();                   // 冷启动默认页就是概览：load() 只刷 /api/all，
                                       // 不触发 go('home')，首页拓扑速率这里开始 1 秒实时采样
+    loadPortLive(); startPortLive();  // 网口实况同样不经过 go('home')，这里必须主动启动 2.2s 轮询
   } else {
     show('login');
     // 本次会话里输过密码就不用再打一遍：掉线、被别人顶掉时直接点登录即可夺回
